@@ -31,10 +31,10 @@ RUNTIME_DIR = Path(os.environ.get("R2S2R_RUNTIME_DIR", str(BASE_DIR / "runtime")
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     job_mgr.bind_loop(asyncio.get_event_loop())
-    if not store.list_benchmarks():
-        seeds = load_json("seed_benchmarks.json", [])
-        if seeds:
-            store.add_benchmarks(seeds, source="preset")
+    seeds = load_json("seed_benchmarks.json", [])
+    if seeds:
+        store.clear_benchmarks(source="preset")
+        store.add_benchmarks(seeds, source="preset")
     yield
 
 

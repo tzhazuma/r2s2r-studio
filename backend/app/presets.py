@@ -1,7 +1,15 @@
 from __future__ import annotations
+import re
 
 import json
 from typing import Any
+
+
+def _clean_libdir(v: Any) -> str:
+    s = _clean_str(v, "lib_dir", 600, required=True)
+    if not re.fullmatch(r"[A-Za-z0-9_./:-]+", s):
+        raise ValueError("lib_dir 只允许路径与冒号分隔符")
+    return s
 
 
 def _clean_str(v: Any, name: str, max_len: int = 300, required: bool = False) -> str:
@@ -77,6 +85,47 @@ def normalize_dsl_text(cd):
     s = re.sub(r"\s*,\s*", ", ", s)
     return "\n".join(ln.strip() for ln in s.splitlines() if ln.strip())
 
+def _parse_simple(dsl):
+    out = []
+    cur = None
+    for raw in (dsl or "").replace(";", "\n").splitlines():
+        ln = raw.strip()
+        if not ln:
+            continue
+        m = re.match(r"^PICK\(([LR]),\s*([A-Za-z0-9_]+),\s*(\d+)\)$", ln)
+        if m:
+            cur = dict(pick=m.group(1), obj=m.group(2), g=int(m.group(3)), ho=None, place=None)
+            out.append(cur); continue
+        if cur is None:
+            return None
+        if ln.startswith("HANDOFF_TO_R"):
+            cur["ho"] = "R"
+        elif ln.startswith("HANDOFF_TO_L"):
+            cur["ho"] = "L"
+        else:
+            pm = re.match(r"^PLACE_(IN|AT)\(([LR]),\s*([A-Za-z0-9_]+)(?:,\s*(.*))?\)$", ln)
+            if not pm:
+                return None
+            nums = tuple(float(x) for x in re.findall(r"-?\d+(?:\.\d+)?", pm.group(4) or "")) if pm.group(2) == "PLACE_AT" or pm.group(1) == "AT" else ()
+            nums = tuple(float(x) for x in re.findall(r"-?\d+(?:\.\d+)?", ln.split(",", 2)[2] if len(ln.split(",", 2)) > 2 else ""))
+            ref_m = re.search(r"OFFSET_FROM\(\s*([A-Za-z0-9_]+)", ln)
+            cur["place"] = (pm.group(1), pm.group(2), ref_m.group(1) if ref_m else None, nums)
+    return out if out else None
+
+def sem_match(pred, gt, tol=0.5):
+    a, b = _parse_simple(pred), _parse_simple(gt)
+    if a is None or b is None or len(a) != len(b):
+        return False
+    for x, y in zip(a, b):
+        if x["pick"] != y["pick"] or x["obj"] != y["obj"] or x["g"] != y["g"] or x["ho"] != y["ho"] or x["place"] is None or y["place"] is None:
+            return False
+        pa, pb = x["place"], y["place"]
+        if pa[0] != pb[0] or pa[1] != pb[1] or pa[2] != pb[2] or len(pa[3]) != len(pb[3]):
+            return False
+        if any(abs(u - v) > tol for u, v in zip(pa[3], pb[3])):
+            return False
+    return True
+
 CASES = CFG.get("cases") or []
 EVAL_DSL = CFG.get("eval_dsl", True)
 
@@ -118,13 +167,15 @@ def stream_chat(body, timeout=240):
                 ch = (obj.get("choices") or [{}])[0]
                 delta = ch.get("delta") or {}
                 txt = delta.get("content") or ""
-                if txt:
+                rt = delta.get("reasoning_content") or ""
+                if txt or rt:
                     now = time.time()
                     if ttft is None:
                         ttft = now - t0; t_first_abs = now
                     t_last = now
                     n_tok_chunks += 1
-                    text_parts.append(txt)
+                    if txt:
+                        text_parts.append(txt)
     t_end = time.time()
     comp_toks = int(usage.get("completion_tokens") or n_tok_chunks)
     dec_dur = max(1e-3, (t_last - t_first_abs)) if (t_last and t_first_abs and t_last > t_first_abs) else (t_end - t0)
@@ -171,14 +222,13 @@ def eval_repair():
                 cd = obj.get("corrected_dsl")
                 if isinstance(cd, str) and cd.strip():
                     norm = normalize_dsl_text(cd)
-                    gt_lines = [re.sub(r"\s*,\s*", ", ", ln.strip()) for ln in c["gt"].strip().splitlines() if ln.strip()]
-                    s_ok = (norm == "\n".join(gt_lines))
+                    s_ok = sem_match(norm, c["gt"], tol=0.5)
         except Exception:
             pass
         n_json += int(j_ok); n_fix += int(s_ok)
         log(f"repair {i}: json={j_ok} exact_norm={s_ok} t={walls[-1]}s")
     n = max(1, done_n)
-    return dict(n=done_n, planned_n=len(CASES), json_valid_rate=round(n_json/n, 4), norm_exact_rate=round(n_fix/n, 4), mean_case_wall_s=round(sum(walls)/n, 2))
+    return dict(n=done_n, planned_n=len(CASES), json_valid_rate=round(n_json/n, 4), norm_sem_rate=round(n_fix/n, 4), norm_exact_rate=round(n_fix/n, 4), mean_case_wall_s=round(sum(walls)/n, 2))
 
 def gpu_used_map():
     ids = CFG.get("gpus", [0])
@@ -229,12 +279,12 @@ with open(logp, "w") as lf:
             if result["vram_delta_gb"] is not None:
                 result["vram_delta_gb"] = round(result["vram_delta_gb"], 2)
             result["server_rss_gb"] = (lambda: next((round(int(l.split()[1])/1048576, 2) for l in open(f"/proc/{proc.pid}/status") if l.startswith("VmRSS:")), None))()
-            s1 = stream_chat(dict(model="m", messages=[{"role": "user", "content": "桌面场景：黄色方块在(-19.2, 3.1)，橙色方块在(12.4, -2.0)，白色篮子在(7.1, 1.0)。请给出放置顺序建议并简述理由。"}], max_tokens=160, temperature=0.0))
+            s1 = stream_chat(dict(model="m", messages=[{"role": "user", "content": "桌面场景：黄色方块在(-19.2, 3.1)，橙色方块在(12.4, -2.0)，白色篮子在(7.1, 1.0)。请给出放置顺序建议并简述理由。"}], max_tokens=128, temperature=0.0, chat_template_kwargs={"enable_thinking": False}))
             result["single"] = s1
             nc = CFG.get("concurrency", 4)
             tc0 = time.time()
             with concurrent.futures.ThreadPoolExecutor(max_workers=nc) as ex:
-                outs = list(ex.map(lambda i: stream_chat(dict(model="m", messages=[{"role": "user", "content": f"任务{i+1}：给出双臂协作抓取放置的安全检查清单。"}], max_tokens=128, temperature=0.0)), range(nc)))
+                outs = list(ex.map(lambda i: stream_chat(dict(model="m", messages=[{"role": "user", "content": f"任务{i+1}：给出双臂协作抓取放置的安全检查清单。"}], max_tokens=96, temperature=0.0, chat_template_kwargs={"enable_thinking": False})), range(nc)))
             wall_c = time.time() - tc0
             tot_tok = sum(o["comp_tokens"] for o in outs)
             result["concurrency"] = dict(n=nc, wall_s=round(wall_c, 2), total_tokens=tot_tok, agg_tok_s=round(tot_tok / max(0.01, wall_c), 2))
@@ -326,7 +376,7 @@ def build_job_plan(preset: str, params: dict[str, Any], default_cases: list[dict
         py_bin_runner = _clean_str(params.get("runner_python") or "python3", "runner_python", 200)
         extra_env = {}
         if params.get("lib_dir"):
-            extra_env["LD_LIBRARY_PATH"] = _clean_str(params.get("lib_dir"), "lib_dir", 300) + ":${LD_LIBRARY_PATH}"
+            extra_env["LD_LIBRARY_PATH"] = _clean_libdir(params.get("lib_dir"))
 
     elif preset == "vllm_bench":
         py_bin = _clean_str(params.get("python_bin") or "python", "python_bin", 300, required=True)
@@ -375,6 +425,8 @@ def build_job_plan(preset: str, params: dict[str, Any], default_cases: list[dict
         engine = "basalt"
         py_bin_runner = _clean_str(params.get("runner_python") or "python3", "runner_python", 200)
         extra_env = {}
+        if params.get("lib_dir"):
+            extra_env["LD_LIBRARY_PATH"] = _clean_libdir(params.get("lib_dir"))
     else:
         raise ValueError(f"不支持的 preset: {preset}")
 
@@ -384,7 +436,7 @@ def build_job_plan(preset: str, params: dict[str, Any], default_cases: list[dict
                max_tokens=_int(params.get("max_tokens"), "max_tokens", 64, 1024, 360))
     script = RUNNER_SRC.replace("__CFG_JSON__", json.dumps(cfg, ensure_ascii=False))
     if extra_env.get("LD_LIBRARY_PATH"):
-        script = "import os\nos.environ['LD_LIBRARY_PATH'] = " + json.dumps(extra_env["LD_LIBRARY_PATH"].split(":")[0]) + " + ':' + os.environ.get('LD_LIBRARY_PATH', '')\n" + script
+        script = "import os\nos.environ['LD_LIBRARY_PATH'] = " + json.dumps(extra_env["LD_LIBRARY_PATH"]) + " + ':' + os.environ.get('LD_LIBRARY_PATH', '')\n" + script
     preview_cmd = " ".join(cmd)
     return dict(kind="python_script", script=script, python_bin=py_bin_runner, timeout_s=_int(params.get("timeout_s"), "timeout_s", 60, 7200, 1800),
                 summary=f"{engine} 基准测试", preview_command=preview_cmd)

@@ -284,7 +284,7 @@ class JobManager:
             config_label=j["params"].get("label") or ", ".join(r.get("flags", [])[:8])[:80],
             decode_tok_s=s1.get("decode_tok_s"), ttft_s=s1.get("ttft_s"),
             vram_gb=r.get("vram_delta_gb"),
-            repair_sem_acc=rep.get("norm_exact_rate") if not rep.get("skipped") else None,
+            repair_sem_acc=rep.get("norm_sem_rate", rep.get("norm_exact_rate")) if not rep.get("skipped") else None,
             params=dict(conc_agg_tok_s=conc.get("agg_tok_s"), startup_s=r.get("startup_s"), flags=r.get("flags"), json_rate=rep.get("json_valid_rate")),
             source=f"job:{j['id']}",
         )
