@@ -179,6 +179,10 @@ def download_wheels(pip_python: str, target: dict, wheels_dir: Path) -> None:
                 scmd += ["--platform", platform_tag]
             scmd += ["-r", str(SIM_REQUIREMENTS)]
             sproc = run(scmd, cwd=ROOT)
+            if sproc.returncode != 0:
+                scmd_mirror = list(scmd) + ["--index-url", "https://pypi.tuna.tsinghua.edu.cn/simple"]
+                print(f"[info] {target['key']}: PyPI sim wheel download failed, retrying via Tsinghua mirror")
+                sproc = run(scmd_mirror, cwd=ROOT)
             if sproc.returncode == 0:
                 copied = 0
                 for whl in sim_tmp.glob("*.whl"):
