@@ -19,6 +19,7 @@ Detections from up to 16 frames are fused with 0.04 m clustering + median.
 """
 from __future__ import annotations
 
+import base64
 import copy
 import io
 import json
@@ -33,6 +34,8 @@ import uuid
 import zipfile
 from pathlib import Path
 from typing import Any
+
+from .model_config import DEFAULT_MODELING_CONFIG, MODELING_ENGINES, clean_modeling_cfg
 
 import cv2
 import mujoco
@@ -221,8 +224,13 @@ def build_scene_xml(objects: list[dict[str, Any]]) -> str:
         geoms = body.findall("geom")
         for g in geoms:
             g.set("name", f"{name}_g")
-            g.set("type", "box")
-            g.set("size", _format_vec(half))
+            if obj.get("shape") == "cylinder":
+                rad = max(0.01, min(half[0], half[1]))
+                g.set("type", "cylinder")
+                g.set("size", _format_vec([rad, half[2]]))
+            else:
+                g.set("type", "box")
+                g.set("size", _format_vec(half))
             g.set("pos", "0 0 0")
             g.set("rgba", _format_vec(rgba))
             g.set("friction", "1.5 0.05 0.01")
@@ -925,6 +933,9 @@ def _global_shift_from_description(description: str) -> tuple[float, float]:
 
 # ---------------------------------------------------------------- service
 class TwinModelingService:
+    model_cfg = None
+    agent = None
+
     def __init__(self, runtime_dir: str | Path):
         self.runtime_dir = Path(runtime_dir)
         self.twin_dir = self.runtime_dir / "twin"
@@ -1200,9 +1211,21 @@ class TwinModelingService:
             return self._active_id
 
     # ------------------------------------------------------------ create flow
+    def _resolve_model_opts(self, model_opts: dict[str, Any] | None) -> dict[str, Any]:
+        base = None
+        if self.model_cfg is not None:
+            try:
+                base = self.model_cfg.get()["modeling"]
+            except Exception:
+                base = None
+        merged: dict[str, Any] = {**DEFAULT_MODELING_CONFIG, **(base or {}), **(model_opts or {})}
+        return clean_modeling_cfg(merged, DEFAULT_MODELING_CONFIG)
+
     def create_project(self, name: str, description: str = "", files: list[tuple[str, bytes]] | None = None,
-                       square_mm: float = 25.0, mode: str = "auto_cv", objects_json: str = "") -> dict[str, Any]:
+                       square_mm: float = 25.0, mode: str = "auto_cv", objects_json: str = "",
+                       model_opts: dict[str, Any] | None = None) -> dict[str, Any]:
         files = files or []
+        resolved_mopts = self._resolve_model_opts(model_opts)
         with self._lock:
             pid = "twin_" + uuid.uuid4().hex[:8]
             pdir = self._project_dir(pid)
@@ -1215,9 +1238,10 @@ class TwinModelingService:
                 "created_at": time.time(),
                 "stats": {"frames": 0, "objects_found": 0, "calibrated": False, "method": "待处理"},
                 "objects": [], "bases": self._extract_bases(), "table_size": list(DEFAULT_TABLE_SIZE),
+                "modeling_config": resolved_mopts,
             }
             self._projects[pid] = proj
-            self._internal[pid] = {"overlay_mode": "schematic", "source": "pending"}
+            self._internal[pid] = {"overlay_mode": "schematic", "source": "pending", "model_opts": resolved_mopts}
             self._save_project(pid)
 
         try:
@@ -1268,6 +1292,11 @@ class TwinModelingService:
                     frames.append((safe, img))
         internal = self._internal[pid]
         internal["uploads"] = upload_names
+        mopts = internal.get("model_opts") or self._resolve_model_opts(None)
+        model_engine = mopts.get("model_engine", "cv_color")
+        calib_mode = mopts.get("calibration_mode", "aruco")
+        prim_type = mopts.get("primitive_type", "auto")
+        motion_stats: dict[str, Any] = {"used": False, "kept": 0, "skipped": 0}
 
         bases = self._extract_bases()
         container = {"name": "white_basket", "label": "白色篮子", "pos": list(DEFAULT_BASKET["pos"]),
@@ -1276,12 +1305,13 @@ class TwinModelingService:
         overlay_img: np.ndarray | None = None
         calib_payload: dict[str, Any] = {}
 
+        calib_frames: list[Any] = []
         if frames:
             stage(28, f"共 {len(frames)} 帧，执行 ArUco 标定检测")
             calib_frames: list[dict[str, Any] | None] = []
             any_calib = False
             for fname, frame in frames[:4]:
-                cal = detect_calibration(frame, square_mm) if mode in ("auto_cv", "calibrated", "aruco") else None
+                cal = detect_calibration(frame, square_mm) if (mode in ("auto_cv", "calibrated", "aruco") and calib_mode == "aruco") else None
                 calib_frames.append(cal)
                 if cal is not None:
                     any_calib = True
@@ -1324,6 +1354,31 @@ class TwinModelingService:
             container_dets: list[dict[str, Any]] = []
             first_frame = frames[0][1]
             fh, fw = first_frame.shape[:2]
+            motion_boxes: list[list[tuple[int, int, int, int]]] = []
+            if model_engine == "cv_motion" and n_frames > 1:
+                stage(38, "运动前景分析：提取视频中活动目标区域（降低静态杂物误检）")
+                grays = []
+                for _, fr in frames:
+                    small = cv2.resize(fr, (w, h)) if (fr.shape[1] != w or fr.shape[0] != h) else fr
+                    grays.append(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY))
+                bg = np.median(np.stack(grays, axis=0), axis=0).astype(np.uint8)
+                motion_stats["used"] = True
+                for gi, g in enumerate(grays):
+                    diff = cv2.absdiff(g, bg)
+                    m = (diff > 26).astype(np.uint8) * 255
+                    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+                    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8))
+                    cnts, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                    fscale_x = frames[gi][1].shape[1] / float(w)
+                    fscale_y = frames[gi][1].shape[0] / float(h)
+                    boxes = []
+                    for c in cnts:
+                        if cv2.contourArea(c) >= max(1200, 0.003 * w * h):
+                            bx, by, bw, bh = cv2.boundingRect(c)
+                            boxes.append((int(bx * fscale_x), int(by * fscale_y), int(bw * fscale_x), int(bh * fscale_y)))
+                    motion_boxes.append(boxes)
+            elif model_engine == "cv_motion":
+                motion_stats["note"] = "帧数不足 2，已自动回退静态色块检测"
             for fi, (fname, frame) in enumerate(frames):
                 h, w = frame.shape[:2]
                 cal = calib_frames[fi]
@@ -1340,6 +1395,20 @@ class TwinModelingService:
                         continue
                     if max(pw, ph) / max(1e-4, min(pw, ph)) > 3.2:
                         continue
+                    if motion_stats.get("used"):
+                        mw0, my0, mw1, mh1 = 0, 0, 0, 0
+                        in_motion = False
+                        mboxes = motion_boxes[fi] if fi < len(motion_boxes) else []
+                        if mboxes:
+                            u, v = blob["u"], blob["v"]
+                            for bx, by, bw, bh in mboxes:
+                                if (bx - 30) <= u <= (bx + bw + 30) and (by - 30) <= v <= (by + bh + 30):
+                                    in_motion = True
+                                    break
+                            if not in_motion:
+                                motion_stats["skipped"] += 1
+                                continue
+                        motion_stats["kept"] += 1
                     dets_by_color.setdefault(blob["color"], []).append({
                         "x": wx, "y": wy, "frame": fi, "area": blob["area"], "bbox": blob["bbox"],
                         "u": blob["u"], "v": blob["v"], "pw": pw, "ph": ph,
@@ -1438,6 +1507,8 @@ class TwinModelingService:
             objects.append(container)
 
             method = calib_info["method"]
+            if motion_stats.get("used"):
+                method += f"；运动前景过滤（保留运动关联色块 {motion_stats['kept']} 处，排除静态干扰 {motion_stats['skipped']} 处）"
             if not blocks_found:
                 method += "；未检测到明显色块，保留默认黄色积木占位"
             ref_idx = 0
@@ -1491,6 +1562,23 @@ class TwinModelingService:
                 "note": "本次场景由自然语言/objects_json 生成，未使用视觉标定。",
             }, ensure_ascii=False, indent=2), encoding="utf-8")
 
+        objects = self._apply_primitive_type(objects, prim_type)
+        objects, llm_stats = self._apply_llm_modeling(
+            pid, pdir, objects, frames, calib_frames, description, mopts, stage,
+        )
+        if mopts.get("model_engine") != "cv_color" or llm_stats.get("status") != "disabled":
+            method_parts = [stats.get("method") or "", llm_stats.get("method_note") or ""]
+            stats["method"] = "；".join(x for x in method_parts if x)
+        stats["motion"] = motion_stats
+        stats["model_engine"] = model_engine
+        stats["effective_engine"] = llm_stats.get("effective_engine") or model_engine
+        stats["primitive_type"] = prim_type
+        stats["calibration_mode"] = calib_mode
+        stats["modeling_llm"] = llm_stats
+        with self._lock:
+            if pid in self._projects:
+                self._projects[pid]["modeling_config"] = mopts
+
         # 3) build MJCF + validate + render
         stage(65, "构建 MJCF 并校验 MuJoCo 物理模型")
         xml_text = build_scene_xml(objects)
@@ -1511,6 +1599,261 @@ class TwinModelingService:
         (pdir / "scene.usda").write_text(build_usda(objects, bases), encoding="utf-8")
         self._internal[pid]["objects"] = objects
         return {"objects": objects, "stats": stats, "bases": bases, "stage_text": "建模完成，场景已通过 MuJoCo 加载校验"}
+
+    @staticmethod
+    def _apply_primitive_type(objects: list[dict[str, Any]], prim_type: str) -> list[dict[str, Any]]:
+        out = []
+        for o in objects:
+            e = copy.deepcopy(o)
+            if e.get("role") != "container":
+                if prim_type == "cylinder":
+                    e["shape"] = "cylinder"
+                    diam = max(float(e["size"][0]), float(e["size"][1]))
+                    e["size"] = [round(diam, 4), round(diam, 4), e["size"][2]]
+                else:
+                    e["shape"] = "box"
+            out.append(e)
+        return out
+
+    def _apply_llm_modeling(self, pid: str, pdir: Path, objects: list[dict[str, Any]],
+                           frames: list[tuple[str, np.ndarray]], calib_frames: list[Any],
+                           description: str, mopts: dict[str, Any], stage) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        engine = mopts.get("model_engine", "cv_color")
+        llm_pid = str(mopts.get("llm_profile_id") or "")
+        llm_info: dict[str, Any] = {
+            "profile_id": llm_pid, "status": "disabled", "effective_engine": engine,
+            "method_note": "", "llm_used": False,
+        }
+        if engine == "cv_color" and not llm_pid:
+            return objects, llm_info
+        if engine == "cv_motion":
+            llm_info["method_note"] = f"运动前景模型（建模 LLM {llm_pid} 可用于自然语言场景对话，不改变纯视觉默认管线）"
+            llm_info["effective_engine"] = "cv_motion"
+            return objects, llm_info
+        if engine == "cv_color":
+            llm_info["status"] = "not_needed_for_cv_color"
+            llm_info["method_note"] = "使用纯经典视觉建模引擎（未调用 LLM）"
+            return objects, llm_info
+        if self.agent is None:
+            llm_info.update({"status": "fallback_cv", "fallback_reason": "Agent LLM 服务未挂载", "effective_engine": "cv_color"})
+            return objects, llm_info
+
+        t0 = time.time()
+        vision_capable = self.agent.profile_supports_vision(llm_pid) if hasattr(self.agent, "profile_supports_vision") else False
+        desc_txt = (description or "").strip() or "桌面上的积木与容器场景"
+
+        # ---------- 1) VLM visual grounding when vision-capable and images available ----------
+        if engine == "vlm_assisted" and frames and vision_capable:
+            stage(52, f"VLM 视觉辅助建模：调用 {llm_pid} 识别物体框与语义")
+            imgs_b64: list[str] = []
+            n_take = min(len(frames), int(mopts.get("vlm_max_frames") or 2))
+            for _, fr in frames[:n_take]:
+                hh, ww = fr.shape[:2]
+                sc = min(1.0, 640.0 / max(1, max(hh, ww)))
+                small = cv2.resize(fr, (int(ww * sc), int(hh * sc))) if sc < 1.0 else fr
+                ok, buf = cv2.imencode(".jpg", small, [int(cv2.IMWRITE_JPEG_QUALITY), 78])
+                if ok:
+                    imgs_b64.append("data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii"))
+            prompt = (
+                "你是机器人桌面场景建模专家。观察桌面图像，结合用户描述，识别桌面上的物体。"
+                '只输出 JSON：{"objects": [{"label": "中文名", "color": "yellow|orange|red|green|blue|purple", '
+                '"bbox_norm": [x1,y1,x2,y2], "size_cm": 5.0, "is_container": false}]}（bbox_norm 为 0 到 1 归一化像素坐标）。'
+                "最多列 6 个主要物体，bbox_norm 必须基于图像实际位置估计。\n用户描述：" + desc_txt
+            )
+            try:
+                resp = self.agent.complete_multimodal(prompt, images_b64=imgs_b64, scope="modeling",
+                                                     profile_id=llm_pid, timeout=50.0, max_tokens=1200)
+                txt = resp.get("text") or ""
+                m = re.search(r"\{[\s\S]*\}", txt)
+                objs_raw = None
+                if resp.get("ok") and m:
+                    try:
+                        parsed = json.loads(m.group(0))
+                        if isinstance(parsed, dict) and isinstance(parsed.get("objects"), list):
+                            objs_raw = parsed["objects"]
+                    except Exception:
+                        objs_raw = None
+                if objs_raw:
+                    new_objs: list[dict[str, Any]] = []
+                    ref = frames[0][1]
+                    rh, rw = ref.shape[:2]
+                    cal0 = calib_frames[0] if calib_frames else None
+                    used_n: set[str] = set()
+                    cont_found = None
+                    for item in objs_raw[:6]:
+                        if not isinstance(item, dict):
+                            continue
+                        bn = item.get("bbox_norm")
+                        ck = str(item.get("color") or "blue")
+                        cdef = COLOR_BY_KEY.get(ck, COLOR_BY_KEY["blue"])
+                        is_c = bool(item.get("is_container"))
+                        if isinstance(bn, list) and len(bn) == 4 and all(isinstance(v, (int, float)) for v in bn):
+                            x1, y1, x2, y2 = [max(0.0, min(1.0, float(v))) for v in bn]
+                            u = (x1 + x2) * 0.5 * rw
+                            v = (y1 + y2) * 0.5 * rh
+                            wx, wy = map_pixel(u, v, rw, rh, cal0)
+                            pw = abs((x2 - x1) * IMAGE_FOV_WIDTH_M)
+                            ph = abs((y2 - y1) * IMAGE_FOV_HEIGHT_M)
+                            sx = round(min(0.40 if is_c else 0.12, max(0.03, pw)), 4)
+                            sy = round(min(0.44 if is_c else 0.12, max(0.03, ph)), 4)
+                        else:
+                            continue
+                        label = str(item.get("label") or cdef["zh"] + ("容器" if is_c else "积木"))[:40]
+                        if is_c:
+                            cont_found = {
+                                "name": "white_basket", "label": label, "pos": [max(-0.3, min(0.3, wx)), max(-0.2, min(0.2, wy)), 0.0],
+                                "size": [max(0.18, sx), max(0.18, sy), 0.10], "rgba": [0.90, 0.90, 0.90, 1.0],
+                                "role": "container", "source": "vlm",
+                            }
+                        else:
+                            sz = round(min(0.12, max(0.025, float(item.get("size_cm") or 5.0) / 100.0)), 4)
+                            nm = _ensure_unique(cdef["body"], used_n)
+                            if nm == "orange_block" and not any(o["name"] == "yellow_block" for o in new_objs):
+                                pass
+                            e = _block_entry(nm, label, [max(-0.42, min(0.34, wx)), max(-0.22, min(0.22, wy)), sz / 2.0],
+                                             [sx, sy, sz], cdef["rgba"], "vlm")
+                            new_objs.append(e)
+                    if new_objs:
+                        if cont_found is not None:
+                            container_out = cont_found
+                        else:
+                            container_out = next((o for o in objects if o.get("role") == "container"), copy.deepcopy(DEFAULT_BASKET))
+                            container_out = {**container_out, "name": "white_basket", "role": "container"}
+                        if not any(o["name"] == "yellow_block" for o in new_objs):
+                            new_objs.insert(0, _block_entry("yellow_block", "黄积木(训练占位)", DEFAULT_BLOCKS[0]["pos"],
+                                                           DEFAULT_BLOCKS[0]["size"], DEFAULT_BLOCKS[0]["rgba"], "default"))
+                        final_objs = new_objs + [container_out]
+                        llm_info.update({
+                            "status": "ok_vlm_boxes", "llm_used": True, "vision_used": True,
+                            "model": resp.get("model") or llm_pid, "latency_s": round(time.time() - t0, 2),
+                            "effective_engine": "vlm_assisted",
+                            "method_note": f"VLM 视觉检测（{llm_pid}）识别 {len(new_objs)} 个目标物体",
+                        })
+                        return final_objs, llm_info
+                llm_info["vlm_fallback_reason"] = (resp.get("error") or "VLM 未返回有效 bbox JSON")[:200]
+            except Exception as e:
+                llm_info["vlm_fallback_reason"] = str(e)[:200]
+            llm_info["method_note"] = "VLM 未返回可用视觉框，已降级为 CV 坐标 + LLM 文本语义校正（"
+
+        # ---------- 2) LLM scene parsing / text semantic refinement ----------
+        stage(54, f"建模 LLM 语义处理：调用 {llm_pid} 理解场景描述与校正物体语义")
+        if engine == "llm_scene" and not frames:
+            llm_info["effective_engine"] = "llm_scene"
+        elif not frames:
+            llm_info["effective_engine"] = "llm_scene"
+        else:
+            llm_info["effective_engine"] = "llm_scene_refine" if engine == "llm_scene" else "cv_plus_llm_refine"
+
+        det_summary = [
+            {"name": o.get("name"), "label": o.get("label"), "pos": [round(o["pos"][0], 3), round(o["pos"][1], 3)],
+             "size_cm": round(float(o["size"][0]) * 100, 1), "container": o.get("role") == "container"}
+            for o in objects
+        ]
+        prompt2 = (
+            "你是机器人仿真场景建模助手。请结合用户的自然语言场景描述，对建模物体清单做语义标注与合理补全。\n"
+            f"用户场景描述：{desc_txt}\n"
+            f"视觉/默认检测到的候选物体（桌面 x 向右、y 向上，单位米）：{json.dumps(det_summary, ensure_ascii=False)}\n"
+            "规则：1) 若用户明确描述某位置有物体而候选清单缺失（或用户完全在文字描述布局），输出完整的物体列表 objects："
+            "每项 {name_en(英文snake_case如red_block), label(中文标签), color(yellow/orange/red/green/blue/purple), "
+            "pos_m:[x, y], size_cm: 边长厘米数, is_container: 布尔值}，坐标限制在 x∈[-0.38,0.30], y∈[-0.20,0.20]。\n"
+            "2) 若用户只是补充说明、未否定视觉检测结果，保留视觉实测坐标（仅在 pos_m 与原检测接近时微调），修正 label 中文命名即可。\n"
+            '只输出 JSON：{"objects": [...]}。'
+        )
+        try:
+            resp = self.agent.complete_text(prompt2, scope="modeling", profile_id=llm_pid, timeout=40.0, max_tokens=1200)
+            txt = resp.get("text") or ""
+            m = re.search(r"\{[\s\S]*\}", txt)
+            parsed_list = None
+            if resp.get("ok") and m:
+                try:
+                    obj = json.loads(m.group(0))
+                    if isinstance(obj, dict) and isinstance(obj.get("objects"), list):
+                        parsed_list = obj["objects"]
+                except Exception:
+                    parsed_list = None
+            if parsed_list:
+                updated: list[dict[str, Any]] = []
+                by_name = {o["name"]: o for o in objects}
+                used_names: set[str] = set()
+                cont_out = next((copy.deepcopy(o) for o in objects if o.get("role") == "container"), None)
+                for it in parsed_list[:8]:
+                    if not isinstance(it, dict):
+                        continue
+                    ck = str(it.get("color") or "")
+                    cdef = COLOR_BY_KEY.get(ck)
+                    is_c = bool(it.get("is_container"))
+                    label = str(it.get("label") or (cdef["zh"] + "积木" if cdef else "物体"))[:40]
+                    sz_cm = float(it.get("size_cm") or 5.0) if isinstance(it.get("size_cm"), (int, float)) else 5.0
+                    sz = round(min(12.0, max(2.0, sz_cm)) / 100.0, 4)
+                    pm = it.get("pos_m")
+                    pos_xy = None
+                    if isinstance(pm, list) and len(pm) == 2 and all(isinstance(v, (int, float)) for v in pm):
+                        px = max(-0.38, min(0.30, float(pm[0])))
+                        py = max(-0.20, min(0.20, float(pm[1])))
+                        pos_xy = (px, py)
+                    if is_c:
+                        if cont_out is None:
+                            cont_out = copy.deepcopy(DEFAULT_BASKET)
+                        cont_out = {**cont_out, "name": "white_basket", "role": "container", "label": label}
+                        if pos_xy:
+                            cont_out["pos"] = [pos_xy[0], pos_xy[1], 0.0]
+                        continue
+                    matched = None
+                    en_name = _sanitize_name(str(it.get("name_en") or (cdef["body"] if cdef else "block")), "block")
+                    if en_name in by_name:
+                        matched = by_name[en_name]
+                    elif cdef:
+                        matched = next((o for o in objects if o.get("name", "").startswith(cdef["body"]) and o not in updated), None)
+                    rgba = cdef["rgba"] if cdef else [matched["rgba"] if matched else [0.5, 0.5, 0.5, 1.0]][0]
+                    base_name = (cdef["body"] if cdef else en_name)
+                    nm = matched["name"] if matched and matched["name"] not in used_names else _ensure_unique(base_name, used_names)
+                    used_names.add(nm)
+                    if pos_xy is not None:
+                        # If matched by CV and pos_hint is wildly far (>15cm away) without explicit user coordinates, keep CV
+                        px, py = pos_xy
+                        if matched and math.hypot(px - matched["pos"][0], py - matched["pos"][1]) > 0.18 and not description:
+                            px, py = matched["pos"][0], matched["pos"][1]
+                    elif matched:
+                        px, py = matched["pos"][0], matched["pos"][1]
+                    else:
+                        continue
+                    e = _block_entry(nm, label, [px, py, sz / 2.0], [sz, sz, sz], rgba, "llm_scene" if not matched else "cv_llm_refined")
+                    updated.append(e)
+                if updated:
+                    kept_cv = 0
+                    if frames:
+                        used_ids = {id(by_name.get(o["name"])) for o in updated if o["name"] in by_name}
+                        updated_names = {o["name"] for o in updated}
+                        updated_pos = [o["pos"] for o in updated]
+                        for cv_o in objects:
+                            if cv_o.get("role") == "container":
+                                continue
+                            if cv_o["name"] in updated_names or id(cv_o) in used_ids:
+                                continue
+                            if any(math.hypot(cv_o["pos"][0] - p[0], cv_o["pos"][1] - p[1]) < 0.03 for p in updated_pos):
+                                continue
+                            cp = copy.deepcopy(cv_o)
+                            cp["name"] = _ensure_unique(cp["name"], used_names)
+                            used_names.add(cp["name"])
+                            updated.append(cp)
+                            kept_cv += 1
+                    objects = self._apply_primitive_type(updated + [cont_out or copy.deepcopy(DEFAULT_BASKET)], mopts.get("primitive_type", "auto"))
+                    llm_info.update({
+                        "status": "ok_llm_scene", "llm_used": True, "vision_used": False,
+                        "model": resp.get("model") or llm_pid, "latency_s": round(time.time() - t0, 2),
+                        "method_note": (llm_info.get("method_note") or "") + f"LLM 语义建模完成（{llm_pid}，LLM 标注 {len(updated) - kept_cv} 个物体"
+                                        + (f"，另保留 {kept_cv} 个视觉检测候选）" if kept_cv else "）"),
+                    })
+                    return objects, llm_info
+            llm_info["fallback_reason"] = (resp.get("error") or "LLM 未返回有效 objects JSON")[:200]
+        except Exception as e:
+            llm_info["fallback_reason"] = str(e)[:200]
+
+        llm_info["status"] = "fallback_cv"
+        llm_info["latency_s"] = round(time.time() - t0, 2)
+        llm_info["effective_engine"] = "cv_color" if frames else "text_rule_parser"
+        llm_info["method_note"] = (llm_info.get("method_note") or "") + f"建模 LLM 调用回退（原因：{llm_info.get('fallback_reason', '')[:80]}），已保留可用视觉/规则结果）"
+        return objects, llm_info
 
     def _extract_video_frames(self, video_path: Path, uploads: Path) -> list[Path]:
         stem = _sanitize_name(video_path.stem, "video")

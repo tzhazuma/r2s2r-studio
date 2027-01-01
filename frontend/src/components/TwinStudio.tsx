@@ -3,7 +3,9 @@ import {
   assetUrl, createTwinProject, fmtDateTime, getTwinProject, listTwinProjects,
   selectTwinProject, updateTwinObjects,
 } from '../platformApi';
-import type { TwinObject, TwinObjectsPatch, TwinProject } from '../platformApi';
+import type { AgentProfile, TwinObject, TwinObjectsPatch, TwinProject } from '../platformApi';
+import { getModelConfig, updateModelConfig } from '../platformApi';
+import { LLMManagerModal, MODEL_CFG_EVENT, ScopedCopilotCard, notifyModelConfigChanged } from './ModelConfigShared';
 
 const num = (s: string, fb: number) => {
   const v = Number(s);
@@ -309,6 +311,18 @@ export default function TwinStudio({ onNavigate }: { onNavigate?: (tab: string) 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
+  const [mOpts, setMOpts] = useState({
+    model_engine: 'cv_color', calibration_mode: 'aruco', primitive_type: 'auto', llm_profile_id: 'muse-30b-desktop-ssh',
+  });
+  const [mCatalog, setMCatalog] = useState<{
+    model_engines: Record<string, { label: string; desc?: string }>;
+    calibration_modes: Record<string, string>;
+    primitive_types: Record<string, string>;
+  }>({ model_engines: {}, calibration_modes: {}, primitive_types: {} });
+  const [llmProfiles, setLlmProfiles] = useState<AgentProfile[]>([]);
+  const [mMgrOpen, setMMgrOpen] = useState(false);
+  const [mSaveBusy, setMSaveBusy] = useState(false);
+  const [mSaveMsg, setMSaveMsg] = useState('');
   const [squareMm, setSquareMm] = useState('25');
   const [submitting, setSubmitting] = useState(false);
   const [err, setErr] = useState('');
@@ -462,6 +476,44 @@ export default function TwinStudio({ onNavigate }: { onNavigate?: (tab: string) 
     });
   };
 
+  const reloadModelingDefaults = useCallback(async () => {
+    try {
+      const r = await getModelConfig();
+      if (r && r.config) {
+        setMOpts({
+          model_engine: r.config.modeling.model_engine || 'cv_color',
+          calibration_mode: r.config.modeling.calibration_mode || 'aruco',
+          primitive_type: r.config.modeling.primitive_type || 'auto',
+          llm_profile_id: r.config.modeling.llm_profile_id || 'muse-30b-desktop-ssh',
+        });
+        setMCatalog(r.config.options as any);
+      }
+      setLlmProfiles(r.llm_profiles || []);
+    } catch { /* keep local defaults */ }
+  }, []);
+
+  useEffect(() => {
+    reloadModelingDefaults();
+    const onEvt = () => { reloadModelingDefaults(); };
+    window.addEventListener(MODEL_CFG_EVENT, onEvt);
+    return () => window.removeEventListener(MODEL_CFG_EVENT, onEvt);
+  }, [reloadModelingDefaults]);
+
+  const saveModelingDefaults = async (opts?: typeof mOpts) => {
+    setMSaveBusy(true); setMSaveMsg(''); setErr('');
+    const target = opts || mOpts;
+    try {
+      await updateModelConfig({ section: 'modeling', patch: target });
+      setMOpts(target);
+      notifyModelConfigChanged();
+      setMSaveMsg('已保存为默认建模配置（建模页 Copilot 与后续新建模默认沿用）');
+    } catch (e: any) {
+      setErr('保存建模默认配置失败：' + (e?.message || String(e)));
+    } finally {
+      setMSaveBusy(false);
+    }
+  };
+
   const submitModeling = async () => {
     setErr(''); setNotice('');
     if (!files.length && !description.trim()) {
@@ -477,6 +529,10 @@ export default function TwinStudio({ onNavigate }: { onNavigate?: (tab: string) 
       fd.append('description', description.trim());
       fd.append('square_mm', String(num(squareMm, 25)));
       fd.append('mode', 'auto_cv');
+      fd.append('model_engine', mOpts.model_engine);
+      fd.append('calibration_mode', mOpts.calibration_mode);
+      fd.append('primitive_type', mOpts.primitive_type);
+      fd.append('modeling_llm_profile_id', mOpts.llm_profile_id);
       const r = await createTwinProject(fd);
       const proj = r && r.project;
       if (!proj) throw new Error('后端未返回建模项目');
@@ -652,8 +708,72 @@ export default function TwinStudio({ onNavigate }: { onNavigate?: (tab: string) 
             <span className="field-label">标定方格边长（毫米，有标定板时用于尺度换算；默认 25）</span>
             <input type="number" min={1} step={1} value={squareMm} onChange={(e) => setSquareMm(e.target.value)} />
           </label>
-          <div className="mode-hint">
-            <b>建模模式：</b>自动视觉建模（颜色块检测 + 标定板识别）。没有标定板也能通过桌面平面近似估计物体位置；需要毫米级精度时，请在同框放入 ChArUco 标定板并环拍多个角度。
+          <div style={{ border: '1px solid var(--border)', borderRadius: 10, padding: 12, background: 'var(--bg-soft)', marginBottom: 12 }}>
+            <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+              <b className="small">建模模型与参数配置</b>
+              <button type="button" className="btn btn-sm btn-ghost" onClick={() => setMMgrOpen(true)}>管理 LLM</button>
+            </div>
+            <label className="field">
+              <span className="field-label">建模模型 / 算法 engine</span>
+              <select value={mOpts.model_engine} onChange={(e) => setMOpts((p) => ({ ...p, model_engine: e.target.value }))}>
+                {(Object.keys(mCatalog.model_engines).length ? Object.entries(mCatalog.model_engines) : [
+                  ['cv_color', { label: '经典视觉基线（HSV 色块 + ArUco 几何）' }],
+                  ['cv_motion', { label: '运动前景融合（帧差/背景减除 + 色块）' }],
+                  ['llm_scene', { label: 'LLM 语义增强建模' }],
+                  ['vlm_assisted', { label: '视觉/多模态大模型辅助建模（VLM）' }],
+                ] as Array<[string, { label: string }]>).map(([k, v]) => (
+                  <option key={k} value={k}>{v.label}{k === 'cv_color' ? '（默认）' : ''}</option>
+                ))}
+              </select>
+              {mCatalog.model_engines[mOpts.model_engine]?.desc && (
+                <span className="small muted" style={{ lineHeight: 1.45 }}>{mCatalog.model_engines[mOpts.model_engine].desc}</span>
+              )}
+            </label>
+            <label className="field">
+              <span className="field-label">建模环节使用的 LLM（语义建模 / 视觉辅助 / 本页交互助手）</span>
+              <select value={mOpts.llm_profile_id} onChange={(e) => setMOpts((p) => ({ ...p, llm_profile_id: e.target.value }))}>
+                {llmProfiles.map((p) => (
+                  <option key={p.id} value={p.id}>{p.name}{p.vision_capable ? ' · 多模态' : ''}</option>
+                ))}
+                {mOpts.llm_profile_id && !llmProfiles.some((p) => p.id === mOpts.llm_profile_id) && (
+                  <option value={mOpts.llm_profile_id}>{mOpts.llm_profile_id}</option>
+                )}
+              </select>
+              <span className="small muted">
+                {mOpts.model_engine === 'cv_color'
+                  ? '提示：当前建模引擎为纯视觉基线，几何建模本身不调用 LLM；该 LLM 同时是本页下方建模交互助手与修改建模参数时的默认模型。'
+                  : '该 LLM 将参与本次建模（若端点不可用或超时，会自动回退经典视觉并如实标注回退原因）。'}
+              </span>
+            </label>
+            <div className="form-grid">
+              <label className="field">
+                <span className="field-label">标定方式 calibration</span>
+                <select value={mOpts.calibration_mode} onChange={(e) => setMOpts((p) => ({ ...p, calibration_mode: e.target.value }))}>
+                  <option value="aruco">ArUco 自动标定（默认，无板回退平面）</option>
+                  <option value="table_plane">固定桌面平面近似</option>
+                </select>
+              </label>
+              <label className="field">
+                <span className="field-label">几何形状先验 primitive</span>
+                <select value={mOpts.primitive_type} onChange={(e) => setMOpts((p) => ({ ...p, primitive_type: e.target.value }))}>
+                  <option value="auto">自动长方体/容器（默认）</option>
+                  <option value="box">统一长方体 box</option>
+                  <option value="cylinder">圆柱体 cylinder（瓶罐杯）</option>
+                </select>
+              </label>
+            </div>
+            <div className="row" style={{ gap: 8 }}>
+              <button type="button" className="btn btn-sm" disabled={mSaveBusy} onClick={() => saveModelingDefaults()}>保存为默认建模配置</button>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                disabled={mSaveBusy}
+                onClick={() => saveModelingDefaults({
+                  model_engine: 'cv_color', calibration_mode: 'aruco', primitive_type: 'auto', llm_profile_id: 'muse-30b-desktop-ssh',
+                })}
+              >恢复默认建模配置</button>
+            </div>
+            {mSaveMsg && <div className="small text-ok mt-8" style={{ marginTop: 6 }}>{mSaveMsg}</div>}
           </div>
           <button type="button" className="btn btn-primary btn-block mt-12" onClick={submitModeling} disabled={submitting}>
             {submitting ? (<><span className="spin" /> 正在上传并启动建模…</>) : '开始自动建模'}
@@ -697,6 +817,13 @@ export default function TwinStudio({ onNavigate }: { onNavigate?: (tab: string) 
                 ? <span className="badge badge-ok">已标定（毫米级尺度）</span>
                 : <span className="badge badge-warn">未标定 · 桌面平面近似</span>}
             </div>
+            {sel.stats?.modeling_llm && sel.stats.modeling_llm.status !== 'disabled' && (
+              <div className="small muted mb-12">
+                <span className="badge badge-info">实际生效引擎：{sel.stats.effective_engine || sel.stats.model_engine}</span>{' '}
+                {sel.stats.modeling_llm.llm_used && <span>建模 LLM 已参与（{sel.stats.modeling_llm.model || sel.stats.modeling_llm.profile_id}）</span>}
+                {sel.stats.modeling_llm.method_note && <div className="mt-8" style={{ marginTop: 4 }}>{sel.stats.modeling_llm.method_note}</div>}
+              </div>
+            )}
             {!calibrated && (
               <div className="notice notice-warn mb-12">
                 无标定板：当前物体位置由桌面平面近似估计（尺度与绝对位置可能有偏差）。如需毫米级精度，请在拍摄时同框放入 ChArUco 标定板并环拍多个角度后重新建模。
@@ -877,6 +1004,8 @@ export default function TwinStudio({ onNavigate }: { onNavigate?: (tab: string) 
           })}
         </div>
       </div>
+      <ScopedCopilotCard scope="modeling" />
+      <LLMManagerModal open={mMgrOpen} onClose={() => setMMgrOpen(false)} profiles={llmProfiles} onProfilesChanged={(items) => setLlmProfiles(items)} />
     </div>
   );
 }

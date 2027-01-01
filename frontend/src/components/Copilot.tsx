@@ -1,10 +1,16 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { chatAgent, createAgentProfile, listAgentProfiles, testAgent, updateAgentProfile } from '../platformApi';
 import type {
-  AgentChatRequest, AgentChatSnapshot, AgentProfile, AgentProfileInput, AgentTestResult, AgentToolCall,
+  AgentChatRequest, AgentChatSnapshot, AgentProfile, AgentProfileInput, AgentTestResult, AgentToolCall, ModelConfigData,
 } from '../platformApi';
+import { getModelConfig, updateModelConfig } from '../platformApi';
+import { LLMManagerModal, MODEL_CFG_EVENT, notifyModelConfigChanged } from './ModelConfigShared';
 
 const QUICK_COMMANDS: string[] = [
+  '把建模模型切换成 LLM 语义增强建模',
+  '把训练分层结构改成三层语言规划并开启训练 LLM 辅助',
+  '把建模用的 LLM 换成 Qwen3.5-4B，训练用的 LLM 换成 DeepSeek',
+  '恢复默认推荐配置（两层分层 + 经典视觉建模）',
   '读取当前默认模型配置并告诉我平衡方案',
   '把抓取高度降低 1cm，其他不变，改好默认配置',
   '开始一轮 8 代的仿真自进化训练，练中等难度',
@@ -23,6 +29,10 @@ const TOOL_LABELS: Record<string, string> = {
   set_live_sim_view: '切换实时仿真视角',
   create_deployment: '生成真机部署包',
   ingest_feedback_and_evolve: '录入真机反馈并触发再进化',
+  get_platform_overview: '查询平台总体状态',
+  get_model_options: '查询可选模型与分层结构',
+  update_model_config: '修改建模/训练/LLM 配置',
+  set_scope_llm: '切换作用域 LLM',
 };
 
 interface ChatMsg {
@@ -54,7 +64,11 @@ function pct(v: any): string {
 
 export default function Copilot() {
   const [profiles, setProfiles] = useState<AgentProfile[]>([]);
-  const [profileId, setProfileId] = useState('');
+  const [profileId, setProfileId] = useState('__scope__');
+  const [scope, setScope] = useState<'copilot' | 'modeling' | 'training'>('copilot');
+  const [mCfg, setMCfg] = useState<ModelConfigData | null>(null);
+  const [mgrOpen, setMgrOpen] = useState(false);
+  const [scopeBusy, setScopeBusy] = useState(false);
   const [profErr, setProfErr] = useState('');
   const [profNotice, setProfNotice] = useState('');
 
@@ -91,9 +105,8 @@ export default function Copilot() {
       setProfiles(items);
       setProfileId((prev) => {
         if (selectId) return selectId;
-        if (prev && items.some((p) => p.id === prev)) return prev;
-        const builtin = items.find((p) => p.id === 'opencode-deepseek-flash');
-        return builtin ? builtin.id : (items[0] ? items[0].id : '');
+        if (prev === '__scope__' || (prev && items.some((p) => p.id === prev))) return prev;
+        return '__scope__';
       });
     } catch (e: any) {
       setProfErr('加载模型配置失败：' + (e?.message || String(e)));
@@ -102,12 +115,51 @@ export default function Copilot() {
 
   useEffect(() => { loadProfiles(); }, [loadProfiles]);
 
+  const reloadModelCfg = useCallback(async () => {
+    try {
+      const r = await getModelConfig();
+      if (r && r.config) {
+        setMCfg(r.config);
+        if (r.llm_profiles) setProfiles(r.llm_profiles);
+      }
+    } catch { /* ignore */ }
+  }, []);
+
+  useEffect(() => {
+    reloadModelCfg();
+    const onEvt = () => { reloadModelCfg(); };
+    window.addEventListener(MODEL_CFG_EVENT, onEvt);
+    return () => window.removeEventListener(MODEL_CFG_EVENT, onEvt);
+  }, [reloadModelCfg]);
+
+  const scopeDefaultPid = scope === 'modeling'
+    ? (mCfg?.modeling.llm_profile_id || mCfg?.llm_scopes.modeling || '')
+    : scope === 'training'
+      ? (mCfg?.training.training_llm_profile_id || mCfg?.llm_scopes.training || '')
+      : (mCfg?.llm_scopes.copilot || '');
+  const effectiveProfileId = (profileId && profileId !== '__scope__') ? profileId : scopeDefaultPid;
+  const scopeDefaultProfile = profiles.find((p) => p.id === scopeDefaultPid) || null;
+
+  const pickScopeLlm = async (sc: string, pid: string) => {
+    setScopeBusy(true); setProfErr(''); setProfNotice('');
+    try {
+      await updateModelConfig({ section: 'llm_scopes', patch: { [sc]: pid } });
+      await reloadModelCfg();
+      notifyModelConfigChanged();
+      setProfNotice('作用域 LLM 已更新并保存（建模/训练内部 LLM 调用同步生效）');
+    } catch (e: any) {
+      setProfErr('更新作用域 LLM 失败：' + (e?.message || String(e)));
+    } finally {
+      setScopeBusy(false);
+    }
+  };
+
   useEffect(() => {
     const el = listRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [messages, sending]);
 
-  const selectedProfile = profiles.find((p) => p.id === profileId) || null;
+  const selectedProfile = (profileId && profileId !== '__scope__') ? (profiles.find((p) => p.id === profileId) || null) : null;
 
   const openEdit = (p?: AgentProfile | null) => {
     setProfErr(''); setProfNotice('');
@@ -173,10 +225,10 @@ export default function Copilot() {
   };
 
   const runTest = async () => {
-    if (!profileId) { setProfErr('请先选择一个模型配置'); return; }
+    if (!effectiveProfileId) { setProfErr('请先选择一个模型配置'); return; }
     setProfErr(''); setProfNotice(''); setTesting(true); setTestRes(null);
     try {
-      const r = await testAgent(profileId);
+      const r = await testAgent(effectiveProfileId);
       setTestRes(r || { ok: false, error: '后端未返回测试结果' });
     } catch (e: any) {
       setTestRes({ ok: false, error: e?.message || String(e) });
@@ -193,8 +245,8 @@ export default function Copilot() {
     if (preset === undefined) setInput('');
     setSending(true);
     try {
-      const body: AgentChatRequest = { message: text };
-      if (profileId) body.profile_id = profileId;
+      const body: AgentChatRequest = { message: text, scope };
+      if (profileId && profileId !== '__scope__') body.profile_id = profileId;
       if (sessionId) body.session_id = sessionId;
       const res = await chatAgent(body);
       if (res && res.session_id) setSessionId(res.session_id);
@@ -205,7 +257,7 @@ export default function Copilot() {
         time: Date.now(),
         text: (res && res.reply) || '(模型未返回文本内容)',
         tools: res && Array.isArray(res.tool_calls) ? res.tool_calls : [],
-        model: res && res.model_used,
+        model: res ? `${res.profile_name || ''}${res.model_used && res.model_used !== 'm' ? `（${res.model_used}）` : ''}${res.fallback_from ? ' · 自动回退自 ' + res.fallback_from : ''}` : '',
       }]);
     } catch (e: any) {
       const em = e?.message || String(e);
@@ -243,26 +295,60 @@ export default function Copilot() {
         <div className="card">
           <div className="card-title">
             <span>交互大模型配置</span>
-            {selectedProfile && (
-              <span className={`badge ${selectedProfile.has_key ? 'badge-ok' : 'badge-warn'}`}>
-                {selectedProfile.has_key ? '密钥已在会话内存' : '未设密钥'}
+            {selectedProfile ? (
+              <span className={`badge ${(selectedProfile.has_key || selectedProfile.kind === 'local' || selectedProfile.transport === 'ssh') ? 'badge-ok' : 'badge-warn'}`}>
+                {selectedProfile.has_key ? '密钥在内存' : (selectedProfile.kind === 'local' || selectedProfile.transport === 'ssh' ? '本地/隧道免密钥' : '未设密钥')}
               </span>
+            ) : (
+              <span className="badge badge-info">跟随作用域默认</span>
             )}
           </div>
 
           {profErr && <div className="notice notice-err">{profErr}</div>}
           {profNotice && <div className="notice">{profNotice}</div>}
 
+          <div style={{ border: '1px solid var(--border)', borderRadius: 10, padding: 10, background: 'var(--bg-soft)', marginBottom: 12 }}>
+            <label className="field">
+              <span className="field-label">对话作用域（不同环节可用不同 LLM 与专属指令上下文）</span>
+              <select value={scope} onChange={(e) => {
+                const sc = e.target.value as 'copilot' | 'modeling' | 'training';
+                setScope(sc); setSessionId(''); setTestRes(null); setProfNotice('已切换对话作用域（已开启新会话上下文）');
+              }}>
+                <option value="copilot">copilot · 全局交互（全能助手）</option>
+                <option value="modeling">modeling · 建模助手（专用建模模型与场景上下文）</option>
+                <option value="training">training · 自适应训练顾问（专用训练模型与分层上下文）</option>
+              </select>
+            </label>
+            <label className="field">
+              <span className="field-label">全局交互 LLM（copilot 作用域）</span>
+              <select disabled={scopeBusy} value={mCfg?.llm_scopes.copilot || ''} onChange={(e) => pickScopeLlm('copilot', e.target.value)}>
+                {profiles.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+            </label>
+            <label className="field">
+              <span className="field-label">建模 LLM（modeling 作用域 + 建模内部语义调用）</span>
+              <select disabled={scopeBusy} value={mCfg?.modeling.llm_profile_id || ''} onChange={(e) => pickScopeLlm('modeling', e.target.value)}>
+                {profiles.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+            </label>
+            <label className="field">
+              <span className="field-label">训练 LLM（training 作用域 + 训练先验辅助调用）</span>
+              <select disabled={scopeBusy} value={mCfg?.training.training_llm_profile_id || ''} onChange={(e) => pickScopeLlm('training', e.target.value)}>
+                {profiles.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+            </label>
+          </div>
+
           <label className="field">
-            <span className="field-label">模型配置 profile</span>
+            <span className="field-label">本次对话 LLM 选择（默认跟随上方作用域配置，也可临时指定）</span>
             <select
               value={profileId}
               onChange={(e) => { setProfileId(e.target.value); setTestRes(null); setProfErr(''); setProfNotice(''); }}
             >
-              {profiles.length === 0 && <option value="">暂无可用配置</option>}
+              <option value="__scope__">跟随当前作用域默认：{scopeDefaultProfile ? scopeDefaultProfile.name : scopeDefaultPid || '加载中…'}</option>
               {profiles.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.name} · {p.model} · [{p.kind === 'local' ? '本地/local' : '外部 API'}]
+                  {p.name} · [{p.kind === 'local' ? '本地/local' : '外部 API'}]
                 </option>
               ))}
             </select>
@@ -290,11 +376,12 @@ export default function Copilot() {
               className="btn btn-sm"
               onClick={() => (editOpen ? setEditOpen(false) : openEdit(selectedProfile))}
             >{editOpen ? '收起编辑表单' : '编辑/新增配置'}</button>
+            <button type="button" className="btn btn-sm" onClick={() => setMgrOpen(true)}>高级 LLM 管理</button>
             <button
               type="button"
               className="btn btn-sm btn-primary"
               onClick={runTest}
-              disabled={testing || !profileId}
+              disabled={testing || !effectiveProfileId}
             >{testing ? (<><span className="spin" /> 测试中…</>) : '测试模型连接'}</button>
           </div>
 
@@ -380,9 +467,9 @@ export default function Copilot() {
         <div className="card chat-card">
           <div className="card-title">
             <span>与 Agent 对话控制平台</span>
-            {selectedProfile && (
-              <span className="badge badge-info">{selectedProfile.name} · {selectedProfile.model}</span>
-            )}
+            <span className="badge badge-info">
+              作用域：{scope === 'modeling' ? '建模' : scope === 'training' ? '训练' : '全局'} · 使用：{(selectedProfile || scopeDefaultProfile)?.name || effectiveProfileId}
+            </span>
           </div>
 
           <div className="quick-cmds">
@@ -471,6 +558,7 @@ export default function Copilot() {
           </div>
         </div>
       </div>
+      <LLMManagerModal open={mgrOpen} onClose={() => setMgrOpen(false)} profiles={profiles} onProfilesChanged={(items) => setProfiles(items)} />
     </div>
   );
 }

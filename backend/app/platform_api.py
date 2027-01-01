@@ -23,6 +23,7 @@ from starlette.concurrency import run_in_threadpool
 from .agent_copilot import AgentService
 from .deployment_manager import DeploymentService
 from .modeling_pipeline import TwinModelingService
+from .model_config import ModelConfigManager, SSHLLMRelay
 from .rsi_sim_engine import EvolveService
 
 _SERVICES: dict[str, "PlatformServices"] = {}
@@ -33,10 +34,18 @@ class PlatformServices:
         self.runtime_dir = Path(runtime_dir)
         self.runtime_dir.mkdir(parents=True, exist_ok=True)
         self.ssh_mgr = ssh_mgr
+        self.model_cfg = ModelConfigManager(self.runtime_dir, ssh_mgr=ssh_mgr)
         self.modeling = TwinModelingService(self.runtime_dir)
         self.rsi = EvolveService(self.runtime_dir, modeling=self.modeling)
         self.deploy = DeploymentService(self.runtime_dir, modeling=self.modeling, rsi=self.rsi, ssh_mgr=ssh_mgr)
         self.agent = AgentService(self.runtime_dir, modeling=self.modeling, rsi=self.rsi, deploy=self.deploy)
+        self.model_cfg.attach(rsi=self.rsi, agent=self.agent)
+        self.modeling.model_cfg = self.model_cfg
+        self.modeling.agent = self.agent
+        self.rsi.model_cfg = self.model_cfg
+        self.rsi.agent = self.agent
+        self.agent.model_cfg = self.model_cfg
+        self.agent.ssh_mgr = ssh_mgr
 
 
 def _raise_http(e: Exception):
@@ -77,6 +86,7 @@ def _build_router(svc: PlatformServices) -> APIRouter:
         square_mm = 25.0
         mode = "auto_cv"
         objects_json = ""
+        model_opts: dict[str, Any] = {}
         file_list: list[tuple[str, bytes]] = []
         if "multipart/form-data" in ctype or "application/x-www-form-urlencoded" in ctype:
             try:
@@ -92,6 +102,10 @@ def _build_router(svc: PlatformServices) -> APIRouter:
             except (TypeError, ValueError):
                 square_mm = 25.0
             mode = str(form.get("mode") or mode)
+            for src_k, dst_k in (("model_engine", "model_engine"), ("calibration_mode", "calibration_mode"),
+                                 ("primitive_type", "primitive_type"), ("modeling_llm_profile_id", "llm_profile_id")):
+                if form.get(src_k):
+                    model_opts[dst_k] = str(form.get(src_k))
             uploads = []
             for key in ("files", "file", "files[]"):
                 try:
@@ -121,9 +135,16 @@ def _build_router(svc: PlatformServices) -> APIRouter:
                     objects_json = json.dumps(body["objects"], ensure_ascii=False)
                 elif isinstance(body.get("objects_json"), str):
                     objects_json = body["objects_json"]
+                if isinstance(body.get("model_opts"), dict):
+                    model_opts.update(body["model_opts"])
+                for src_k, dst_k in (("model_engine", "model_engine"), ("calibration_mode", "calibration_mode"),
+                                     ("primitive_type", "primitive_type"), ("modeling_llm_profile_id", "llm_profile_id")):
+                    if body.get(src_k):
+                        model_opts[dst_k] = str(body[src_k])
         try:
             project = await run_in_threadpool(
-                svc.modeling.create_project, name, description, file_list, square_mm, mode, objects_json
+                svc.modeling.create_project, name, description, file_list, square_mm, mode, objects_json,
+                model_opts if model_opts else None,
             )
             return {"project": project}
         except Exception as e:
@@ -335,10 +356,93 @@ def _build_router(svc: PlatformServices) -> APIRouter:
             raise HTTPException(400, "message 不能为空")
         try:
             return await run_in_threadpool(
-                svc.agent.chat, message, body.get("profile_id"), body.get("session_id")
+                svc.agent.chat, message, body.get("profile_id"), body.get("session_id"),
+                body.get("scope"), body.get("images") if isinstance(body.get("images"), list) else None,
             )
         except Exception as e:
             _raise_http(e)
+
+    # ===================================================== Model Config Center
+    @router.get("/api/model-config")
+    def get_model_config():
+        try:
+            return {"config": svc.model_cfg.get(), "llm_profiles": svc.agent.list_profiles()}
+        except Exception as e:
+            _raise_http(e)
+
+    @router.put("/api/model-config")
+    @router.post("/api/model-config")
+    async def update_model_config(request: Request):
+        body = await _json_body(request, {})
+        if not isinstance(body, dict):
+            raise HTTPException(400, "请求体必须是 JSON 对象")
+        try:
+            cfg = await run_in_threadpool(svc.model_cfg.update, body)
+            return {"config": cfg, "llm_profiles": svc.agent.list_profiles()}
+        except Exception as e:
+            _raise_http(e)
+
+    @router.post("/api/model-config/preset")
+    async def apply_model_config_preset(request: Request):
+        body = await _json_body(request, {})
+        preset = str(body.get("preset") or "balanced_default") if isinstance(body, dict) else "balanced_default"
+        try:
+            cfg = await run_in_threadpool(svc.model_cfg.update, {"preset": preset})
+            return {"config": cfg, "llm_profiles": svc.agent.list_profiles()}
+        except Exception as e:
+            _raise_http(e)
+
+    @router.get("/api/model-config/discover-models")
+    def discover_model_endpoints():
+        import concurrent.futures as _cf
+        import httpx as _httpx
+        profs = svc.agent.list_profiles()
+        targets = []
+        seen = set()
+        for p in profs:
+            base = (p.get("base_url") or "").rstrip("/")
+            key = (p.get("transport"), p.get("ssh_host_id"), base)
+            if not base or key in seen:
+                continue
+            seen.add(key)
+            targets.append(p)
+
+        def _probe(p):
+            base = p["base_url"].rstrip("/")
+            urls = [base] if base.endswith("/v1") else [base + "/v1", base]
+            for u in urls:
+                mu = u + "/models"
+                try:
+                    if p.get("transport") == "ssh":
+                        relay = SSHLLMRelay(svc.ssh_mgr)
+                        cli = relay._get_client(p.get("ssh_host_id") or "")
+                        _, so, _ = cli.exec_command(f"curl -sS -m 4 {mu}", timeout=8)
+                        txt = so.read().decode("utf-8", "ignore")
+                        import json as _json
+                        data = _json.loads(txt)
+                    else:
+                        with _httpx.Client(timeout=4.0, trust_env=False) as c:
+                            r = c.get(mu)
+                            if r.status_code != 200:
+                                continue
+                            data = r.json()
+                    raw_list = data.get("data") or data.get("models") or []
+                    names = []
+                    for it in raw_list:
+                        if isinstance(it, dict):
+                            mid = str(it.get("id") or it.get("model") or it.get("name") or "")
+                        else:
+                            mid = str(it)
+                        if mid and "embed" not in mid.lower():
+                            names.append(mid)
+                    return {"profile_id": p["id"], "name": p["name"], "online": True, "models": names[:20]}
+                except Exception:
+                    continue
+            return {"profile_id": p["id"], "name": p["name"], "online": False, "models": []}
+
+        with _cf.ThreadPoolExecutor(max_workers=6) as ex:
+            res = list(ex.map(_probe, targets))
+        return {"endpoints": res}
 
     # ============================================================== Deploy
     @router.get("/api/deploy/packages")
@@ -493,6 +597,9 @@ def register_platform(app: FastAPI, ssh_mgr: Any = None, runtime_dir: str | Path
     elif svc.ssh_mgr is None and ssh_mgr is not None:
         svc.ssh_mgr = ssh_mgr
         svc.deploy.ssh_mgr = ssh_mgr
+        svc.agent.ssh_mgr = ssh_mgr
+        svc.model_cfg.ssh_mgr = ssh_mgr
+        svc.agent._ssh_relay_instance = None
     app.state._r2s2r_platform_registered = True
     app.state.platform_services = svc
     app.include_router(_build_router(svc))

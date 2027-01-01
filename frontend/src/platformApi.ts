@@ -126,6 +126,9 @@ export interface EvolveHistoryPoint {
 export interface EvolveJob {
   id: string;
   name?: string;
+  policy_model?: string;
+  hierarchy?: string;
+  llm_assist?: Record<string, any>;
   status: 'running' | 'done' | 'stopped' | 'failed' | string;
   mode?: string;
   scene_id?: string;
@@ -146,6 +149,11 @@ export interface EvolveJob {
 
 export interface EvolveJobCreateBody {
   name?: string;
+  policy_model?: string;
+  hierarchy?: string;
+  training_llm_enabled?: boolean;
+  training_llm_profile_id?: string;
+  subgoal_prior_scale?: number;
   scene_id?: string;
   task_nl?: string;
   mode?: string;
@@ -229,6 +237,13 @@ export interface AgentProfile {
   has_key?: boolean;
   has_headers?: boolean;
   builtin?: boolean;
+  transport?: 'http' | 'ssh' | string;
+  ssh_host_id?: string;
+  vision_capable?: boolean;
+  context_tokens?: number;
+  extra_body?: Record<string, any> | null;
+  reasoning_effort?: string | null;
+  note?: string;
 }
 
 export interface AgentProfileInput {
@@ -238,6 +253,13 @@ export interface AgentProfileInput {
   model?: string;
   api_key?: string;
   extra_headers?: Record<string, string>;
+  transport?: 'http' | 'ssh' | string;
+  ssh_host_id?: string;
+  vision_capable?: boolean;
+  context_tokens?: number;
+  extra_body?: Record<string, any> | string | null;
+  reasoning_effort?: string | null;
+  note?: string;
 }
 
 export interface AgentTestResult {
@@ -265,6 +287,8 @@ export interface AgentChatRequest {
   message: string;
   profile_id?: string;
   session_id?: string;
+  scope?: 'copilot' | 'modeling' | 'training' | string;
+  images?: string[];
 }
 
 export interface AgentChatResponse {
@@ -273,6 +297,10 @@ export interface AgentChatResponse {
   model_used?: string;
   tool_calls?: AgentToolCall[];
   snapshot?: AgentChatSnapshot;
+  profile_id?: string;
+  profile_name?: string;
+  scope?: string;
+  fallback_from?: string | null;
 }
 
 export function listAgentProfiles() {
@@ -396,4 +424,75 @@ export function postDeployFeedback(body: DeployFeedbackInput) {
 
 export function reoptimizeDeploy(body: { generations?: number; pop_size?: number; generations_note?: string }) {
   return apiPost<ReoptimizeResult>('/api/deploy/reoptimize', body);
+}
+
+
+/* ======================= 5. 统一模型 / 分层 / 作用域 LLM 配置 ======================= */
+
+export interface ModelOptionItem {
+  label: string;
+  desc?: string;
+  mode?: string;
+}
+
+export interface ModelingModelCfg {
+  model_engine: string;
+  calibration_mode: string;
+  primitive_type: string;
+  llm_profile_id: string;
+  vlm_max_frames?: number;
+  [key: string]: any;
+}
+
+export interface TrainingModelCfg {
+  policy_model: string;
+  hierarchy: string;
+  mode?: string;
+  training_llm_enabled: boolean;
+  training_llm_profile_id: string;
+  subgoal_prior_scale?: number;
+  [key: string]: any;
+}
+
+export interface ModelConfigData {
+  modeling: ModelingModelCfg;
+  training: TrainingModelCfg;
+  llm_scopes: { copilot: string; modeling: string; training: string };
+  options: {
+    model_engines: Record<string, ModelOptionItem>;
+    calibration_modes: Record<string, string>;
+    primitive_types: Record<string, string>;
+    policy_models: Record<string, ModelOptionItem>;
+    hierarchies: Record<string, ModelOptionItem>;
+    scopes: Record<string, string>;
+  };
+  presets: Record<string, { label: string; desc: string }>;
+}
+
+export interface ModelConfigResponse {
+  config: ModelConfigData;
+  llm_profiles: AgentProfile[];
+}
+
+export function getModelConfig() {
+  return apiGet<ModelConfigResponse>('/api/model-config');
+}
+
+export function updateModelConfig(body: Record<string, any>) {
+  return apiPut<ModelConfigResponse>('/api/model-config', body);
+}
+
+export function applyModelConfigPreset(preset: string) {
+  return apiPost<ModelConfigResponse>('/api/model-config/preset', { preset });
+}
+
+export interface DiscoveredEndpoint {
+  profile_id: string;
+  name: string;
+  online: boolean;
+  models: string[];
+}
+
+export function discoverModelEndpoints() {
+  return apiGet<{ endpoints: DiscoveredEndpoint[] }>('/api/model-config/discover-models');
 }

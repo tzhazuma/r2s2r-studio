@@ -24,6 +24,7 @@ import io
 import json
 import math
 import os
+import re
 import threading
 try:
     if threading.stack_size() < 16 * 1024 * 1024:
@@ -41,12 +42,14 @@ import cv2
 import mujoco
 import numpy as np
 
+from .model_config import HIERARCHIES, POLICY_MODELS, clean_training_patch
 from .twin_core.twin_env import (
     DEFAULT_POLICY_PARAMS,
     DIFFICULTY_SPECS,
     FAILURE_PARAM_FOCUS,
     MLP_BOUNDS,
     MLP_DIM,
+    mlp_hidden_for_size,
     PARAM_BOUNDS,
     PARAM_ORDER,
     SkillEpisodeSession,
@@ -76,8 +79,26 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "pop_size": 12,
     "heldout_seeds": 16,
     "mutation_scale": 0.08,
+    "policy_model": "skill_fsm",
+    "hierarchy": "two_level",
+    "training_llm_enabled": False,
+    "training_llm_profile_id": "qwen35-4b-srv148-ssh",
+    "subgoal_prior_scale": 0.2,
     "policy_params": dict(DEFAULT_POLICY_PARAMS),
 }
+
+SUBGOAL_CHANNELS = ("hover_z", "grasp_z", "lift_z", "xy_gain", "release_z", "grip_close")
+INIT_TOKENS = (0, 1, 2, 3)
+INIT_TOKEN_NORM = tuple((t + 0.5) / 6.0 for t in INIT_TOKENS)
+PHASE_PROTOTYPES_RAW = [
+    (0.8, 0.0, 0.0, 0.4, 0.0, 0.0),     # 0 approach
+    (0.0, -0.9, 0.0, 0.3, 0.0, -0.4),    # 1 grasp
+    (0.0, 0.0, 0.8, 0.0, 0.0, -0.2),     # 2 lift
+    (0.3, 0.0, 0.4, 0.7, 0.0, 0.0),      # 3 transport
+    (0.0, 0.0, 0.0, 0.0, 0.8, 0.8),      # 4 release
+    (-0.3, 0.0, -0.3, 0.0, 0.0, 0.5),    # 5 reset
+]
+_HYP_BASIS_CACHE: dict[int, np.ndarray] = {}
 
 DIFFICULTIES = ("easy", "medium", "hard")
 MODES = ("skill_params", "mlp_es")
@@ -125,6 +146,13 @@ def _clean_config(raw: dict[str, Any] | None, base: dict[str, Any] | None = None
     params = dict(cfg.get("policy_params") or DEFAULT_POLICY_PARAMS)
     if isinstance(raw.get("policy_params"), dict):
         params.update(raw["policy_params"])
+    tp = clean_training_patch(raw, cfg)
+    cfg.update(tp)
+    pm = cfg.get("policy_model") or ("mlp_16" if cfg.get("mode") == "mlp_es" else "skill_fsm")
+    if pm not in POLICY_MODELS:
+        pm = "skill_fsm"
+    cfg["policy_model"] = pm
+    cfg["mode"] = POLICY_MODELS[pm]["mode"]
     cfg["policy_params"] = clamp_params(params)
     return cfg
 
@@ -414,6 +442,9 @@ class LiveSimBroadcaster:
 # Evolution service
 # =========================================================================
 class EvolveService:
+    model_cfg = None
+    agent = None
+
     def __init__(self, runtime_dir: str | Path, modeling=None):
         self.runtime_dir = Path(runtime_dir)
         self.evo_dir = self.runtime_dir / "evolution"
@@ -563,6 +594,10 @@ class EvolveService:
             params = clamp_params(params)
             scene_id = body.get("scene_id") or self._default_scene_id()
             task_nl = body.get("task_nl") or "把方块放进篮子"
+            extra_cfg = _clean_config(body, self._config)
+            mode = extra_cfg["mode"]
+            pm = extra_cfg["policy_model"]
+            hier = extra_cfg["hierarchy"]
             focus_hint = body.get("focus_hint") or os.environ.get("R2S2R_FOCUS_HINT") or None
             if focus_hint not in FAILURE_PARAM_FOCUS:
                 focus_hint = None
@@ -574,6 +609,8 @@ class EvolveService:
                 "name": body.get("name") or f"RSI 自进化 · {scene_id}",
                 "status": "running",
                 "mode": mode,
+                "policy_model": pm,
+                "hierarchy": hier,
                 "scene_id": scene_id,
                 "task_nl": task_nl,
                 "difficulty": difficulty,
@@ -593,13 +630,19 @@ class EvolveService:
             meta: dict[str, Any] = {
                 "id": jid, "mode": mode, "difficulty": difficulty,
                 "policy_params": params, "mutation_scale": mutation_scale,
+                "policy_model": pm,
+                "hierarchy": hier,
+                "subgoal_prior_scale": float(extra_cfg.get("subgoal_prior_scale") or 0.2),
+                "training_llm_enabled": bool(extra_cfg.get("training_llm_enabled")),
+                "training_llm_profile_id": str(extra_cfg.get("training_llm_profile_id") or "qwen35-4b-srv148-ssh"),
                 "heldout_seeds": heldout_count, "n_train_seeds": n_train,
                 "focus_hint": focus_hint,
                 "source": body.get("source") or "api",
                 "resolved_scene_xml": None, "fallback_note": None,
             }
             if mode == "mlp_es":
-                baseline_weights = [float(x) for x in init_mlp_weights(0)]
+                hidden = 32 if pm == "mlp_32" else 16
+                baseline_weights = [float(x) for x in init_mlp_weights(0, hidden=hidden)]
                 meta["baseline_weights"] = baseline_weights
                 meta["best_weights"] = baseline_weights
             if isinstance(body.get("adjustment_notes"), list):
@@ -655,6 +698,9 @@ class EvolveService:
         return {
             "job": job,
             "mode": job.get("mode", "skill_params"),
+            "policy_model": job.get("policy_model") or ("mlp_16" if job.get("mode") == "mlp_es" else "skill_fsm"),
+            "hierarchy": job.get("hierarchy") or "flat",
+            "training_llm": meta.get("training_llm") or {"enabled": False, "status": "disabled"},
             "params": params,
             "weights": meta.get("best_weights") if job.get("mode") == "mlp_es" else None,
             "baseline_params": clamp_params(meta.get("policy_params") or self._config["policy_params"]),
@@ -671,15 +717,156 @@ class EvolveService:
         }
 
     # --------------------------------------------------------- eval helpers
-    def _decode_genome(self, mode: str, norm: np.ndarray):
+    @staticmethod
+    def _phase_bank() -> tuple[np.ndarray, np.ndarray]:
+        raw = np.asarray(PHASE_PROTOTYPES_RAW, dtype=np.float64)
+        init_proto = raw[list(INIT_TOKENS)].mean(axis=0)
+        return raw, init_proto
+
+    @staticmethod
+    def _hyper_basis(h: int) -> np.ndarray:
+        if h not in _HYP_BASIS_CACHE:
+            rng = np.random.default_rng(20260701)
+            b = rng.normal(0.0, 1.0, size=(6, 27, h))
+            b /= float(np.sqrt(6.0 * 27.0))
+            _HYP_BASIS_CACHE[h] = b
+        return _HYP_BASIS_CACHE[h]
+
+    def _base_norm_for(self, meta: dict[str, Any], mode: str, params: dict[str, Any],
+                       base_weights: np.ndarray | None) -> np.ndarray:
+        hier = meta.get("hierarchy") or "flat"
         if mode == "mlp_es":
-            return _decode_mlp(norm)
-        return decode_normalized(norm)
+            w = np.asarray(base_weights if base_weights is not None else init_mlp_weights(0), dtype=np.float64)
+            parts = [_encode_mlp(w)]
+            if hier == "two_level":
+                parts.append(np.full(6, 0.5, dtype=np.float64))
+            elif hier == "three_level":
+                parts.append(np.asarray(INIT_TOKEN_NORM, dtype=np.float64))
+                parts.append(np.full(4, 0.5, dtype=np.float64))
+            return np.clip(np.concatenate(parts), 0.0, 1.0)
+        parts = [encode_normalized(params)]
+        if hier == "two_level":
+            parts.append(np.full(6, 0.5, dtype=np.float64))
+        elif hier == "three_level":
+            parts.append(np.asarray(INIT_TOKEN_NORM, dtype=np.float64))
+            parts.append(np.full(4, 0.5, dtype=np.float64))
+        return np.clip(np.concatenate(parts), 0.0, 1.0)
+
+    def _decode_for_meta(self, meta: dict[str, Any], mode: str, norm: np.ndarray) -> tuple[str, Any]:
+        norm = np.clip(np.asarray(norm, dtype=np.float64).reshape(-1), 0.0, 1.0)
+        hier = meta.get("hierarchy") or "flat"
+        scale = float(meta.get("subgoal_prior_scale") or 0.2)
+        if mode == "mlp_es":
+            bw = meta.get("baseline_weights") or []
+            n_w = int(meta.get("n_weights") or (len(bw) if bw else MLP_DIM))
+            w = _decode_mlp(norm[:n_w])
+            if hier != "flat" and norm.size >= n_w + 4:
+                h = mlp_hidden_for_size(w.size)
+                i1 = 27 * h
+                w1 = w[:i1].copy().reshape(27, h)
+                if hier == "two_level" and norm.size >= n_w + 6:
+                    s = (norm[n_w:n_w + 6] - 0.5) * 2.0
+                else:
+                    tokens = [min(5, int(math.floor(float(x) * 6.0))) for x in norm[n_w:n_w + 4]]
+                    sub = (norm[n_w + 4:n_w + 8] - 0.5) * 2.0
+                    raw_bank, init_proto = self._phase_bank()
+                    pmix = (raw_bank[tokens].mean(axis=0) - init_proto) * 1.5
+                    s = np.array([
+                        pmix[0] + 0.6 * sub[0], pmix[1] + 0.8 * sub[1], pmix[2] + 0.6 * sub[2],
+                        pmix[3] + 0.6 * sub[3], pmix[4] + 0.5 * sub[0], pmix[5] + 0.5 * sub[2],
+                    ], dtype=np.float64)
+                    s = np.clip(s, -2.0, 2.0)
+                dw = np.tensordot(s, self._hyper_basis(h), axes=(0, 0))
+                w[:i1] = (w1 + (0.9 * scale / 0.2) * dw).reshape(-1)
+            return mode, w
+        base_p = decode_normalized(norm[:8])
+        if hier == "flat" or norm.size < 14:
+            return mode, base_p
+        if hier == "two_level":
+            raw6 = (norm[8:14] - 0.5) * 2.0
+        else:
+            raw_bank, init_proto = self._phase_bank()
+            tokens = [min(5, int(math.floor(float(x) * 6.0))) for x in norm[8:12]]
+            sub = (norm[12:16] - 0.5) * 2.0 if norm.size >= 16 else np.zeros(4)
+            pmix = raw_bank[tokens].mean(axis=0) - init_proto
+            raw6 = pmix * 1.5 + np.array([
+                0.6 * sub[0], 0.8 * sub[1], 0.6 * sub[2], 0.7 * sub[3], 0.6 * sub[0], 0.5 * sub[2],
+            ], dtype=np.float64)
+            raw6 = np.clip(raw6, -2.0, 2.0)
+        p = dict(base_p)
+        for i, ch in enumerate(SUBGOAL_CHANNELS):
+            lo, hi = PARAM_BOUNDS[ch]
+            p[ch] = float(base_p[ch]) + float(raw6[i]) * scale * (hi - lo)
+        return mode, clamp_params(p)
+
+    def _decode_genome(self, mode: str, norm: np.ndarray):
+        _, g = self._decode_for_meta({"hierarchy": "flat"}, mode, norm)
+        return g
+
+    def _mutation_sigmas(self, meta: dict[str, Any], mode: str, dim: int, ms: float,
+                         sigma_table: dict[str, float]) -> np.ndarray:
+        if mode == "mlp_es":
+            n_w = int(meta.get("n_weights") or dim)
+            sig = np.full(dim, ms * 0.30, dtype=np.float64)
+            if dim > n_w:
+                sig[n_w:] = ms * 0.45
+            return sig
+        sig = np.zeros(dim, dtype=np.float64)
+        for i, k in enumerate(PARAM_ORDER):
+            sig[i] = ms * sigma_table.get(k, 1.0)
+        if dim > 8:
+            sig[8:] = ms * (0.55 if (meta.get("hierarchy") == "two_level") else 0.45)
+        return sig
+
+    def _apply_training_llm_prior(self, meta: dict[str, Any], mode: str, task_nl: str) -> dict[str, Any]:
+        pid = str(meta.get("training_llm_profile_id") or "qwen35-4b-srv148-ssh")
+        t0 = time.time()
+        prompt = (
+            "你是机器人策略训练顾问。任务：\"" + (task_nl or "把方块放进篮子") + "\"。\n"
+            "当前可优化物理参数范围：grasp_z(0.022~0.080, 抓取高度米，过高易抓空过低易碰桌), "
+            "hover_z(0.12~0.26), lift_z(0.16~0.28), xy_gain(0.35~2.0 伺服增益), "
+            "grip_close(0~0.6 夹爪闭合度), release_z(0.06~0.22), grasp_dist(0.015~0.10), place_z(0.09~0.24)。\n"
+            '只输出一个 JSON 对象，不要多余文字：{"params_patch": {"grasp_z": 0.046}, "rationale": "一句话中文理由"}。'
+            "params_patch 里只写你建议调整的参数键（最多 4 个）。"
+        )
+        try:
+            resp = self.agent.complete_text(prompt, scope="training", profile_id=pid, timeout=25.0, max_tokens=400)
+            if not resp.get("ok"):
+                return {"enabled": True, "status": "fallback", "profile_id": pid,
+                        "error": str(resp.get("error") or "LLM 调用失败")[:200], "latency_s": round(time.time() - t0, 2)}
+            txt = resp.get("text") or ""
+            m = re.search(r"\{[\s\S]*\}", txt)
+            patch = {}
+            rationale = ""
+            if m:
+                try:
+                    obj = json.loads(m.group(0))
+                    if isinstance(obj, dict):
+                        pp = obj.get("params_patch") if isinstance(obj.get("params_patch"), dict) else obj
+                        for k, v in pp.items():
+                            if k in PARAM_BOUNDS:
+                                patch[k] = float(np.clip(float(v), PARAM_BOUNDS[k][0], PARAM_BOUNDS[k][1]))
+                        rationale = str(obj.get("rationale") or "")[:200]
+                except Exception:
+                    rationale = ""
+            info = {
+                "enabled": True, "status": "applied" if (patch or mode == "mlp_es") else "no_valid_param",
+                "profile_id": pid, "model": resp.get("model") or "",
+                "params_patch": {k: round(v, 5) for k, v in patch.items()},
+                "rationale": rationale, "raw_preview": txt[:200],
+                "latency_s": round(time.time() - t0, 2),
+            }
+            if mode != "mlp_es" and patch:
+                info["merged_params"] = clamp_params({**(meta.get("policy_params") or DEFAULT_POLICY_PARAMS), **patch})
+            return info
+        except Exception as e:
+            return {"enabled": True, "status": "fallback", "profile_id": pid,
+                    "error": str(e)[:200], "latency_s": round(time.time() - t0, 2)}
 
     def _eval_normalized(self, executor: concurrent.futures.ThreadPoolExecutor, xml_path: str,
                          mode: str, norm: np.ndarray, seeds: list[int], difficulty: str,
-                         stop: threading.Event) -> dict[str, Any]:
-        genome = self._decode_genome(mode, norm)
+                         stop: threading.Event, meta: dict[str, Any] | None = None) -> dict[str, Any]:
+        rmode, genome = self._decode_for_meta(meta or {}, mode, norm)
         results: list[dict[str, Any]] = []
         i = 0
         chunk = max(1, WORKER_THREADS)
@@ -687,7 +874,7 @@ class EvolveService:
             if stop.is_set():
                 raise _JobStopped()
             batch = seeds[i:i + chunk]
-            futs = [executor.submit(rollout_one, xml_path, mode, genome, int(s), difficulty) for s in batch]
+            futs = [executor.submit(rollout_one, xml_path, rmode, genome, int(s), difficulty) for s in batch]
             for f in futs:
                 results.append(f.result())
             i += chunk
@@ -718,8 +905,10 @@ class EvolveService:
 
     def _make_best(self, jid: str, mode: str, best_norm: np.ndarray, heldout_sr: float,
                    train_sr: float, mean_reward: float) -> dict[str, Any]:
-        if mode == "mlp_es":
-            weights = _decode_mlp(best_norm)
+        meta = self._meta.get(jid, {})
+        rmode, g = self._decode_for_meta(meta, mode, best_norm)
+        if rmode == "mlp_es":
+            weights = np.asarray(g, dtype=np.float64).reshape(-1)
             with self._lock:
                 self._meta[jid]["best_weights"] = [float(x) for x in weights]
             return {
@@ -728,11 +917,14 @@ class EvolveService:
                 "mean_reward": round(float(mean_reward), 3),
                 "params": {
                     "mode": "mlp_es",
+                    "policy_model": meta.get("policy_model") or "mlp_16",
+                    "hierarchy": meta.get("hierarchy") or "flat",
                     "n_weights": int(weights.size),
+                    "hidden": mlp_hidden_for_size(int(weights.size)),
                     "weights_file": f"/api/evolve/jobs/{jid}/export (weights.json)",
                 },
             }
-        params = decode_normalized(best_norm)
+        params = g if isinstance(g, dict) else decode_normalized(best_norm)
         return {
             "heldout_sr": round(float(heldout_sr), 4),
             "train_sr": round(float(train_sr), 4),
@@ -759,6 +951,7 @@ class EvolveService:
                 ms = float(meta.get("mutation_scale") or 0.08)
                 focus_hint = meta.get("focus_hint")
                 n_train = int(meta.get("n_train_seeds") or self._n_train(pop_size))
+                meta["n_weights"] = len(meta.get("baseline_weights") or []) if mode == "mlp_es" else 0
                 scene_id = job.get("scene_id")
                 job["policy_label"] = "解析训练场景…"
             xml_path, note = self._resolve_xml(scene_id)
@@ -767,11 +960,28 @@ class EvolveService:
                 meta["fallback_note"] = note
             self._persist_job(jid)
 
-            if mode == "mlp_es":
-                base_weights = np.array(meta.get("baseline_weights") or list(init_mlp_weights(0)), dtype=np.float64)
-                base_norm = _encode_mlp(base_weights)
+            if meta.get("training_llm_enabled") and self.agent is not None:
+                self._set_label(jid, "训练 LLM 正在生成初始策略先验（超时自动回退基线）…", progress=0.5)
+                assist = self._apply_training_llm_prior(meta, mode, job.get("task_nl") or "")
+                if assist.get("status") == "applied" and isinstance(assist.get("merged_params"), dict):
+                    with self._lock:
+                        meta["policy_params"] = assist["merged_params"]
+                with self._lock:
+                    meta["training_llm"] = {k: v for k, v in assist.items() if k != "merged_params"}
+                    job["llm_assist"] = meta["training_llm"]
+                self._persist_job(jid)
             else:
-                base_norm = encode_normalized(clamp_params(meta.get("policy_params") or DEFAULT_POLICY_PARAMS))
+                with self._lock:
+                    meta["training_llm"] = {"enabled": bool(meta.get("training_llm_enabled")), "status": "disabled"}
+            if mode == "mlp_es":
+                bw_init = np.array(meta.get("baseline_weights") or list(init_mlp_weights(0)), dtype=np.float64)
+                base_norm_tmp = self._base_norm_for(meta, mode, {}, bw_init)
+                _, base_genome_eff = self._decode_for_meta(meta, mode, base_norm_tmp)
+                meta["baseline_weights"] = [float(x) for x in base_genome_eff]
+            base_norm = self._base_norm_for(
+                meta, mode, meta.get("policy_params") or DEFAULT_POLICY_PARAMS,
+                np.array(meta.get("baseline_weights"), dtype=np.float64) if mode == "mlp_es" else None,
+            )
             dim = len(base_norm)
             heldout_seeds = self._heldout_seeds(heldout_count)
             job_seed = int(hashlib.md5(jid.encode("utf-8")).hexdigest()[:8], 16)
@@ -781,9 +991,9 @@ class EvolveService:
             self._set_label(jid, "基线策略评估中…", progress=1.5)
             first_train_seeds = self._train_seeds(0, n_train)
             base_train = self._eval_normalized(executor, str(xml_path), mode, base_norm,
-                                               first_train_seeds, difficulty, stop)
+                                               first_train_seeds, difficulty, stop, meta=meta)
             base_holdout = self._eval_normalized(executor, str(xml_path), mode, base_norm,
-                                                 heldout_seeds, difficulty, stop)
+                                                 heldout_seeds, difficulty, stop, meta=meta)
             best_norm = base_norm.copy()
             best_train_sr = float(base_train["sr"])
             best_train_reward = float(base_train["mean_reward"])
@@ -831,10 +1041,7 @@ class EvolveService:
                     elite_list.append(elites[-1].copy())
                 population: list[np.ndarray] = [best_norm.copy()] + [e.copy() for e in elite_list if not np.allclose(e, best_norm)]
                 population = population[:max(2, pop_size)]
-                if mode == "mlp_es":
-                    sig_vec = np.full(dim, ms * 0.30, dtype=np.float64)
-                else:
-                    sig_vec = np.array([ms * sigma_table[k] for k in PARAM_ORDER], dtype=np.float64)
+                sig_vec = self._mutation_sigmas(meta, mode, dim, ms, sigma_table)
                 slot = 0
                 while len(population) < pop_size:
                     parent = elite_list[slot % len(elite_list)]
@@ -848,7 +1055,7 @@ class EvolveService:
                 for ci, cand in enumerate(population):
                     if stop.is_set():
                         raise _JobStopped()
-                    ev = self._eval_normalized(executor, str(xml_path), mode, cand, train_seeds, difficulty, stop)
+                    ev = self._eval_normalized(executor, str(xml_path), mode, cand, train_seeds, difficulty, stop, meta=meta)
                     results.append({
                         "norm": cand,
                         "sr": float(ev["sr"]),
@@ -878,7 +1085,7 @@ class EvolveService:
                     pass
                 if improved:
                     ho = self._eval_normalized(executor, str(xml_path), mode, top["norm"],
-                                               heldout_seeds, difficulty, stop)
+                                               heldout_seeds, difficulty, stop, meta=meta)
                     best_norm = top["norm"].copy()
                     best_train_sr = float(top["sr"])
                     best_train_reward = float(top["mean_reward"])
@@ -892,7 +1099,7 @@ class EvolveService:
                     "best_reward": round(float(max(r["mean_reward"] for r in results)), 3),
                     "failure_dist": fail_agg,
                     "focus": focus_list,
-                    "mutation_sigma": {k: round(float(ms * sigma_table[k]), 4) for k in PARAM_ORDER},
+                    "mutation_sigma": {k: round(float(sig_vec[i]), 4) for i, k in enumerate(PARAM_ORDER) if i < len(sig_vec)},
                     "improved": bool(improved),
                     "elapsed_s": round(time.time() - t_gen, 2),
                 }
@@ -925,18 +1132,18 @@ class EvolveService:
                     best_cand = None
                     best_key = None
                     for c in cands:
-                        ev = self._eval_normalized(executor, str(xml_path), mode, c, sel_seeds, difficulty, stop)
+                        ev = self._eval_normalized(executor, str(xml_path), mode, c, sel_seeds, difficulty, stop, meta=meta)
                         key = (float(ev["sr"]), float(ev["mean_reward"]))
                         if best_key is None or key > best_key:
                             best_key = key
                             best_cand = c
                             best_sel_ev = ev
                     # choose champion among baseline and tournament winner by train-selection pool score
-                    base_sel_ev = self._eval_normalized(executor, str(xml_path), mode, base_norm, sel_seeds, difficulty, stop)
+                    base_sel_ev = self._eval_normalized(executor, str(xml_path), mode, base_norm, sel_seeds, difficulty, stop, meta=meta)
                     bkey = (float(base_sel_ev["sr"]), float(base_sel_ev["mean_reward"]))
                     chosen = base_norm.copy() if bkey >= best_key else best_cand
                     chosen_sel = base_sel_ev if bkey >= best_key else best_sel_ev
-                    chosen_ho = self._eval_normalized(executor, str(xml_path), mode, chosen, heldout_seeds, difficulty, stop)
+                    chosen_ho = self._eval_normalized(executor, str(xml_path), mode, chosen, heldout_seeds, difficulty, stop, meta=meta)
                     best_norm = chosen
                     best_heldout = chosen_ho
                     best_train_sr = float(chosen_sel["sr"])
@@ -1013,7 +1220,9 @@ class EvolveService:
                 weights = meta.get("best_weights") or meta.get("baseline_weights") or []
                 zf.writestr("weights.json", json.dumps({
                     "mode": "mlp_es",
-                    "dims": {"obs": 27, "hidden": 16, "act": 5},
+                    "policy_model": info.get("policy_model") or job.get("policy_model"),
+                    "hierarchy": info.get("hierarchy") or job.get("hierarchy"),
+                    "dims": {"obs": 27, "hidden": mlp_hidden_for_size(len(weights)), "act": 5},
                     "weights": weights,
                     "baseline_weights": meta.get("baseline_weights") or [],
                     "job_id": jid,
@@ -1022,6 +1231,8 @@ class EvolveService:
             else:
                 zf.writestr("policy_params.json", json.dumps({
                     "mode": "skill_params",
+                    "policy_model": info.get("policy_model") or job.get("policy_model"),
+                    "hierarchy": info.get("hierarchy") or job.get("hierarchy"),
                     "params": (job.get("best") or {}).get("params"),
                     "baseline_params": info.get("baseline_params"),
                     "job_id": jid,
@@ -1033,8 +1244,15 @@ class EvolveService:
                     "param_order": PARAM_ORDER,
                 }, ensure_ascii=False, indent=2))
             history = job.get("history") or []
+            zf.writestr("architecture.json", json.dumps({
+                "policy_model": job.get("policy_model"),
+                "hierarchy": job.get("hierarchy"),
+                "mode": mode,
+                "training_llm": meta.get("training_llm"),
+                "hierarchy_catalog": HIERARCHIES,
+            }, ensure_ascii=False, indent=2))
             zf.writestr("evolution_history.json", json.dumps({
-                "job": {k: job.get(k) for k in ("id", "name", "status", "mode", "scene_id", "task_nl", "difficulty",
+                "job": {k: job.get(k) for k in ("id", "name", "status", "mode", "policy_model", "hierarchy", "scene_id", "task_nl", "difficulty",
                                                 "generations", "pop_size", "baseline", "best", "policy_label")},
                 "history": history,
             }, ensure_ascii=False, indent=2))

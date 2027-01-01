@@ -210,3 +210,19 @@ python scripts/e2e_ui_test.py --base-url http://127.0.0.1:8765 --key-path /path/
 - 生产环境暴露到非可信网络时，请在前面加反向代理鉴权（如 nginx basic auth / SSO），因为默认本机部署模式未开启用户登录。
 
 > CI 配置说明：仓库内 GitHub Actions 流水线文件位于 `ci/github-actions.yml`（后端 pytest + 前端构建）。如需在 GitHub 自动启用，执行 `mkdir -p .github/workflows && mv ci/github-actions.yml .github/workflows/ci.yml` 后提交即可（放置于此是为了兼容未授予 `workflow` scope 的 gh token 推送）。
+
+
+## 模型、分层结构与作用域 LLM 可选配置（v1.2）
+
+平台新增统一配置中心 `GET/PUT /api/model-config` 与预设接口 `POST /api/model-config/preset`：
+
+- **建模模型/算法可选（建模工坊页下拉框）**：`cv_color` 经典视觉基线（默认）、`cv_motion` 运动前景融合 + 色块、`llm_scene` LLM 语义增强建模（纯文字或图像均可）、`vlm_assisted` 视觉多模态辅助建模（VLM 支持视觉时发送关键帧识别 bbox；非视觉模型或超时自动降级为 CV + LLM 文本精修，并如实标注 `effective_engine` 与回退原因）；另可选标定方式（ArUco / 固定平面）与几何先验（自动 / 长方体 / 圆柱体，直接写入 MJCF）。
+- **自适应训练模型与分层结构可选（自进化仿真页下拉框）**：
+  - 策略模型：`skill_fsm` 可解释 8 技能参数状态机（默认）、`mlp_16`（27→16→5，533 权重 ES）、`mlp_32`（27→32→5，1061 权重 ES）。
+  - 分层结构：`flat` 单层端到端、`two_level` 两层子目标意图 + 物理/超网络解码（**默认推荐**，中性初值严格等于基线）、`three_level` 三层语言阶段 Token → 子目标原型解码 → 底层控制。
+  - 可选开启 `training_llm_enabled`（训练开始时由训练 LLM 生成初始参数先验，超时自动回退基线；实测 148 Qwen3.5-4B 0.54s 返回合法 JSON 先验）。
+- **默认配置**：一键预设 `balanced_default`（默认平衡）、`deep_llm`（三层 + LLM 深度参与）、`fast_pure`（极速纯算法零 LLM）。
+- **自然语言交互 LLM 分作用域可选**：`copilot`（全局，默认 OpenCode DeepSeek V4.1 Flash）、`modeling`（建模环节，默认桌面 Muse 30B 经 SSH 隧道）、`training`（训练环节，默认 148 Qwen3.5-4B 经 SSH 隧道）。
+  - Copilot 页支持作用域切换与三个作用域 LLM 独立下拉，也可临时指定单次对话模型；建模工坊和自进化仿真页各自内嵌了本环节的 Copilot 对话卡片，上方下拉框即改该环节 LLM。
+  - 所有下拉配置都能直接用自然语言让 Agent 修改（原生工具调用 `get_model_options` / `update_model_config` / `set_scope_llm` + 中文规则兜底解析），改完页面下拉框实时联动。
+- **LLM 接入与密钥安全**：支持 `http` 直连与 `ssh` 隧道通道（在远端 `curl` 本地 `127.0.0.1` 端点，穿透局域网防火墙），内置 Muse 30B（桌面 `18010`）、Qwen3.5-4B（148 `18011`）、LM Studio 35B/27B（未加载时如实报错）与 DeepSeek API。API Key、SSH 密码与额外请求头只保存在后端进程内存，绝不写盘。

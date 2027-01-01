@@ -23,6 +23,7 @@ from typing import Any
 import httpx
 
 from .twin_core.twin_env import DEFAULT_POLICY_PARAMS, PARAM_BOUNDS, PARAM_ORDER, clamp_params
+from .model_config import HIERARCHIES, MODELING_ENGINES, POLICY_MODELS, PRIMITIVE_TYPES, SSHLLMRelay
 
 MEM_PROFILES = {
     "opencode-deepseek-flash": {
@@ -40,6 +41,10 @@ MEM_PROFILES = {
         "base_url": "http://127.0.0.1:18010/v1",
         "model": "m",
         "builtin": True,
+        "transport": "http",
+        "vision_capable": False,
+        "context_tokens": 8192,
+        "note": "本机 OpenAI 兼容端点（可经环境变量 R2S2R_LOCAL_LLM_BASE_URL 指定）",
     },
     "custom-api": {
         "id": "custom-api",
@@ -48,6 +53,77 @@ MEM_PROFILES = {
         "base_url": "",
         "model": "",
         "builtin": True,
+        "transport": "http",
+        "vision_capable": False,
+        "context_tokens": 32768,
+    },
+    "muse-30b-desktop-ssh": {
+        "id": "muse-30b-desktop-ssh",
+        "name": "Muse 30B（桌面工作站 · SSH 隧道）",
+        "kind": "local",
+        "base_url": "http://127.0.0.1:18010/v1",
+        "model": "m",
+        "builtin": True,
+        "transport": "ssh",
+        "ssh_host_id": "desk5090",
+        "vision_capable": False,
+        "context_tokens": 4096,
+        "extra_body": {"chat_template_kwargs": {"enable_thinking": False, "reasoning_effort": "low"}},
+        "note": "桌面 5090 本地 Muse-Glimmer-30B Q4_K_XL，通过 SSH 隧道在远端 curl 调用，绕过局域网端口防火墙；默认 low 思考",
+    },
+    "qwen35-4b-srv148-ssh": {
+        "id": "qwen35-4b-srv148-ssh",
+        "name": "Qwen3.5-4B（148 服务器 · SSH 隧道）",
+        "kind": "local",
+        "base_url": "http://127.0.0.1:18011/v1",
+        "model": "m",
+        "builtin": True,
+        "transport": "ssh",
+        "ssh_host_id": "srv148",
+        "vision_capable": False,
+        "context_tokens": 8192,
+        "extra_body": {"chat_template_kwargs": {"enable_thinking": False}},
+        "note": "148 服务器 llama-server Qwen3.5-4B Q4_K_M（无思考快速模式），低延迟适合训练顾问与建模语义解析",
+    },
+    "qwen36-35b-lms-ssh": {
+        "id": "qwen36-35b-lms-ssh",
+        "name": "Qwen3.6-35B-A3B（148 LM Studio · SSH 隧道）",
+        "kind": "local",
+        "base_url": "http://127.0.0.1:1234/v1",
+        "model": "qwen/qwen3.6-35b-a3b",
+        "builtin": True,
+        "transport": "ssh",
+        "ssh_host_id": "srv148",
+        "vision_capable": True,
+        "context_tokens": 16384,
+        "note": "148 LM Studio 多模态大模型（需先在 LM Studio 中加载到 GPU 显存；未加载时测试/调用会如实报错）",
+    },
+    "qwen36-27b-lms-ssh": {
+        "id": "qwen36-27b-lms-ssh",
+        "name": "Qwen3.6-27B（148 LM Studio · SSH 隧道）",
+        "kind": "local",
+        "base_url": "http://127.0.0.1:1234/v1",
+        "model": "qwen/qwen3.6-27b",
+        "builtin": True,
+        "transport": "ssh",
+        "ssh_host_id": "srv148",
+        "vision_capable": True,
+        "context_tokens": 16384,
+        "note": "148 LM Studio 27B 多模态模型（需先在 LM Studio 中加载到 GPU 显存）",
+    },
+}
+
+PROFILE_EXTRA_KEYS = ("transport", "ssh_host_id", "vision_capable", "context_tokens", "note", "extra_body", "reasoning_effort")
+
+SCOPE_TOOLS = {
+    "modeling": {
+        "get_platform_overview", "get_model_options", "update_model_config", "set_scope_llm",
+        "start_modeling", "modify_twin_scene",
+    },
+    "training": {
+        "get_platform_overview", "get_model_options", "update_model_config", "set_scope_llm",
+        "modify_policy_model", "update_default_config", "start_evolution_training",
+        "get_training_status", "set_live_sim_view", "ingest_feedback_and_evolve",
     },
 }
 
@@ -134,6 +210,8 @@ TOOLS: list[dict[str, Any]] = [
             "scene_id": {"type": "string"},
             "policy_params": {"type": "object", "description": "可选覆盖初始技能参数"},
             "focus_hint": {"type": "string", "description": "可选：主导失败类型（grasp_fail/miss_basket/oob/timeout），用于定向变异"},
+            "policy_model": {"type": "string", "enum": ["skill_fsm", "mlp_16", "mlp_32"]},
+            "hierarchy": {"type": "string", "enum": ["flat", "two_level", "three_level"]},
         },
     ),
     _fn_tool(
@@ -168,6 +246,29 @@ TOOLS: list[dict[str, Any]] = [
             "generations": {"type": "integer"},
             "pop_size": {"type": "integer"},
         },
+    ),
+    _fn_tool(
+        "get_model_options",
+        "查询可选的建模模型/引擎、训练策略模型与分层结构选项、推荐默认预设，以及各作用域当前配置的 LLM。",
+        {},
+    ),
+    _fn_tool(
+        "update_model_config",
+        "修改建模模型/算法配置、自适应训练策略模型与分层结构配置，或一键应用推荐预设。section 取 modeling/training/llm_scopes/preset；patch 传要改的字段，如建模 model_engine(cv_color/cv_motion/llm_scene/vlm_assisted)、primitive_type(box/cylinder/auto)，训练 policy_model(skill_fsm/mlp_16/mlp_32)、hierarchy(flat/two_level/three_level)、training_llm_enabled(true/false)、training_llm_profile_id。",
+        {
+            "section": {"type": "string", "enum": ["modeling", "training", "llm_scopes", "preset"]},
+            "patch": {"type": "object", "description": "字段补丁（section=preset 时填 {} 并用 preset 参数指定预设名）"},
+            "preset": {"type": "string", "description": "可选预设名：balanced_default / deep_llm / fast_pure"},
+        },
+    ),
+    _fn_tool(
+        "set_scope_llm",
+        "设置指定环节使用的交互/辅助 LLM：scope=copilot（全局自然语言交互）、modeling（建模环节 LLM）或 training（自适应训练 LLM）；profile_id 可填精确 profile id 或模型关键词（如 DeepSeek、Muse、Qwen3.5-4B、35B）。",
+        {
+            "scope": {"type": "string", "enum": ["copilot", "modeling", "training"]},
+            "profile_id": {"type": "string", "description": "LLM 配置 profile id 或名称关键词"},
+        },
+        ["scope", "profile_id"],
     ),
 ]
 
@@ -218,6 +319,9 @@ class AgentService:
         self.modeling = modeling
         self.rsi = rsi
         self.deploy = deploy
+        self.model_cfg = None
+        self.ssh_mgr = None
+        self._ssh_relay_instance: SSHLLMRelay | None = None
         self._lock = threading.RLock()
         self._profiles: dict[str, dict[str, Any]] = {}
         self._keys: dict[str, str] = {}
@@ -250,7 +354,7 @@ class AgentService:
         for d in disk:
             pid = str(d["id"])
             if pid in self._profiles:
-                for k in ("name", "kind", "base_url", "model"):
+                for k in ("name", "kind", "base_url", "model") + PROFILE_EXTRA_KEYS:
                     if k in d and d[k] is not None:
                         self._profiles[pid][k] = d[k]
             else:
@@ -261,6 +365,12 @@ class AgentService:
                     "base_url": d.get("base_url") or "",
                     "model": d.get("model") or "",
                     "builtin": False,
+                    "transport": d.get("transport") or "http",
+                    "ssh_host_id": d.get("ssh_host_id") or "",
+                    "vision_capable": bool(d.get("vision_capable")),
+                    "context_tokens": d.get("context_tokens") or 32768,
+                    "extra_body": d.get("extra_body") if isinstance(d.get("extra_body"), dict) else None,
+                    "note": d.get("note") or "",
                 }
         if env_local:
             self._profiles["local-openai"]["base_url"] = env_local
@@ -270,11 +380,15 @@ class AgentService:
         # never persist api_key / extra_headers (memory only)
         data = []
         for p in self._profiles.values():
-            data.append({
+            row = {
                 "id": p["id"], "name": p.get("name") or p["id"], "kind": p.get("kind") or "api",
                 "base_url": p.get("base_url") or "", "model": p.get("model") or "",
                 "builtin": bool(p.get("builtin")),
-            })
+            }
+            for k in PROFILE_EXTRA_KEYS:
+                if k in p and p[k] is not None:
+                    row[k] = p[k]
+            data.append(row)
         f = self._profiles_file()
         tmp = f.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -300,6 +414,13 @@ class AgentService:
             "has_key": bool(self._effective_key(pid)),
             "has_headers": bool(self._headers.get(pid)),
             "builtin": bool(p.get("builtin")),
+            "transport": p.get("transport") or "http",
+            "ssh_host_id": p.get("ssh_host_id") or "",
+            "vision_capable": bool(p.get("vision_capable")),
+            "context_tokens": p.get("context_tokens") or 32768,
+            "extra_body": p.get("extra_body") if isinstance(p.get("extra_body"), dict) else None,
+            "reasoning_effort": p.get("reasoning_effort"),
+            "note": p.get("note") or "",
         }
 
     def list_profiles(self) -> list[dict[str, Any]]:
@@ -309,9 +430,31 @@ class AgentService:
 
     def _apply_profile_update(self, pid: str, body: dict[str, Any]):
         p = self._profiles[pid]
-        for k in ("name", "kind", "base_url", "model"):
+        for k in ("name", "kind", "base_url", "model", "transport", "ssh_host_id", "reasoning_effort"):
             if k in body and body[k] is not None:
                 p[k] = str(body[k])
+        if "transport" in body:
+            if p.get("transport") not in ("http", "ssh"):
+                raise ValueError("transport 只能是 http 或 ssh")
+        if "vision_capable" in body:
+            v = body["vision_capable"]
+            p["vision_capable"] = (v.strip().lower() in ("1", "true", "yes", "是")) if isinstance(v, str) else bool(v)
+        if "context_tokens" in body and body["context_tokens"] is not None:
+            p["context_tokens"] = max(1024, min(262144, int(body["context_tokens"])))
+        if "note" in body and body["note"] is not None:
+            p["note"] = str(body["note"])[:300]
+        if "extra_body" in body:
+            eb = body["extra_body"]
+            if isinstance(eb, str) and eb.strip():
+                try:
+                    eb = json.loads(eb)
+                except Exception as e:
+                    raise ValueError(f"extra_body JSON 解析失败：{str(e)[:120]}")
+            if isinstance(eb, dict):
+                safe_eb = {k: v for k, v in eb.items() if k not in ("messages", "tools", "tool_choice", "api_key", "headers")}
+                p["extra_body"] = safe_eb
+            elif eb in (None, {}):
+                p.pop("extra_body", None)
         api_key = body.get("api_key")
         if isinstance(api_key, str) and api_key.strip():
             self._keys[pid] = api_key.strip()
@@ -332,6 +475,9 @@ class AgentService:
                 "base_url": str(body.get("base_url") or ""),
                 "model": str(body.get("model") or ""),
                 "builtin": False,
+                "transport": str(body.get("transport") or "http"),
+                "ssh_host_id": str(body.get("ssh_host_id") or ""),
+                "vision_capable": bool(body.get("vision_capable") or False),
             }
             self._apply_profile_update(pid, body)
             return self._public_profile(pid)
@@ -355,10 +501,23 @@ class AgentService:
             return [base + "/chat/completions"]
         return [base + "/chat/completions", base + "/v1/chat/completions"]
 
+    def _get_ssh_relay(self) -> SSHLLMRelay:
+        if self._ssh_relay_instance is None:
+            mgr = self.ssh_mgr or (getattr(self.model_cfg, "ssh_mgr", None) if self.model_cfg is not None else None)
+            self._ssh_relay_instance = SSHLLMRelay(mgr)
+        return self._ssh_relay_instance
+
+    def profile_supports_vision(self, pid: str) -> bool:
+        with self._lock:
+            p = self._profiles.get(pid) or {}
+            return bool(p.get("vision_capable"))
+
     def _post_chat(self, base_url: str, model: str, messages: list[dict[str, Any]],
                    api_key: str | None = None, extra_headers: dict[str, str] | None = None,
                    tools: list[dict[str, Any]] | None = None, temperature: float = 0.2,
-                   max_tokens: int = 1200, timeout: float = 120.0) -> tuple[dict[str, Any], str, bool]:
+                   max_tokens: int = 1200, timeout: float = 120.0,
+                   transport: str = "http", ssh_host_id: str = "",
+                   extra_body: dict[str, Any] | None = None) -> tuple[dict[str, Any], str, bool]:
         urls = self._candidate_urls(base_url)
         if not urls:
             raise ValueError("base_url 未配置")
@@ -369,8 +528,7 @@ class AgentService:
             for k, v in extra_headers.items():
                 headers[str(k)] = str(v)
         if "opencode.ai" in (base_url or "") and "x-opencode-session" not in {k.lower() for k in headers}:
-            import os as _os
-            _sess = _os.environ.get("OPENCODE_SESSION", "").strip()
+            _sess = os.environ.get("OPENCODE_SESSION", "").strip()
             if _sess:
                 headers["x-opencode-session"] = _sess
         payload: dict[str, Any] = {
@@ -379,6 +537,10 @@ class AgentService:
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
+        if isinstance(extra_body, dict):
+            for k, v in extra_body.items():
+                if k not in ("messages", "tools", "tool_choice", "stream", "api_key", "headers") and v is not None:
+                    payload[k] = v
         use_tools = bool(tools)
         if use_tools:
             payload["tools"] = tools
@@ -392,35 +554,38 @@ class AgentService:
                     body.pop("tools", None)
                     body.pop("tool_choice", None)
                 try:
-                    with httpx.Client(timeout=timeout, trust_env=False) as client:
-                        resp = client.post(url, json=body, headers=headers)
+                    if transport == "ssh":
+                        status, data, _u = self._get_ssh_relay().post_chat(
+                            ssh_host_id, url, body, headers, timeout=timeout,
+                        )
+                    else:
+                        with httpx.Client(timeout=timeout, trust_env=False) as client:
+                            resp = client.post(url, json=body, headers=headers)
+                        status = resp.status_code
+                        try:
+                            data = resp.json()
+                        except Exception as e:
+                            raise RuntimeError(f"LLM 响应不是合法 JSON: {str(e)[:160]}")
+                except RuntimeError as e:
+                    raise
                 except Exception as e:
                     last_err = e
                     break
-                if resp.status_code == 404:
+                if status == 404:
                     last_err = RuntimeError(f"404 {url}")
                     break
-                if resp.status_code in (400, 422) and use_tools and not tool_retry_done:
-                    # some local endpoints reject tools: retry once without tools
+                if status in (400, 422) and use_tools and not tool_retry_done:
                     use_tools = False
                     tool_retry_done = True
                     continue
-                if resp.status_code >= 400:
-                    text = ""
+                if status >= 400 or (isinstance(data, dict) and data.get("error") and "choices" not in data):
                     try:
-                        text = resp.text or ""
+                        text = json.dumps(data.get("error", data), ensure_ascii=False) if isinstance(data, dict) else str(data)
                     except Exception:
-                        pass
-                    if not text:
-                        try:
-                            text = json.dumps(resp.json(), ensure_ascii=False)
-                        except Exception:
-                            text = ""
-                    raise RuntimeError(f"LLM 返回 HTTP {resp.status_code}: {str(text)[:300]}")
-                try:
-                    data = resp.json()
-                except Exception as e:
-                    raise RuntimeError(f"LLM 响应不是合法 JSON: {str(e)[:160]}")
+                        text = str(data)
+                    raise RuntimeError(f"LLM 返回 HTTP {status}: {text[:300]}")
+                if not isinstance(data, dict) or "choices" not in data:
+                    raise RuntimeError(f"LLM 响应缺少 choices: {str(data)[:200]}")
                 return data, url, use_tools
         raise RuntimeError(f"无法连接 LLM 端点：{last_err}")
 
@@ -447,55 +612,81 @@ class AgentService:
         return {"active_twin": active_twin, "running_jobs": running_jobs, "best_job_sr": best_sr}
 
     # ---------------------------------------------------------- system prompt
-    def _system_prompt(self) -> str:
+    def _scope_llm_id(self, scope: str) -> str | None:
+        if self.model_cfg is None:
+            return None
+        try:
+            m = self.model_cfg.get()
+        except Exception:
+            return None
+        if scope == "modeling":
+            return (m.get("modeling") or {}).get("llm_profile_id") or (m.get("llm_scopes") or {}).get("modeling")
+        if scope == "training":
+            return (m.get("training") or {}).get("training_llm_profile_id") or (m.get("llm_scopes") or {}).get("training")
+        return (m.get("llm_scopes") or {}).get("copilot")
+
+    def _scoped_tools(self, scope: str, compact: bool) -> list[dict[str, Any]]:
+        if scope == "copilot":
+            sel = TOOLS
+        else:
+            allow = SCOPE_TOOLS.get(scope, set(TOOL_NAMES))
+            sel = [t for t in TOOLS if t["function"]["name"] in allow]
+        if compact:
+            out = []
+            for t in sel[:10]:
+                c = copy.deepcopy(t)
+                desc = c["function"].get("description") or ""
+                c["function"]["description"] = desc[:36] + ("…" if len(desc) > 36 else "")
+                out.append(c)
+            return out
+        return sel
+
+    def _system_prompt(self, scope: str = "copilot", compact: bool = False) -> str:
         cfg = {}
         if self.rsi is not None:
             try:
                 cfg = self.rsi.default_config()
             except Exception:
                 cfg = {}
+        mcfg_info: dict[str, Any] = {}
+        if self.model_cfg is not None:
+            try:
+                mcfg_info = self.model_cfg.get()
+            except Exception:
+                mcfg_info = {}
+        m_mod = mcfg_info.get("modeling") or {}
+        t_mod = mcfg_info.get("training") or {}
+        scopes_map = mcfg_info.get("llm_scopes") or {"copilot": "opencode-deepseek-flash", "modeling": "muse-30b-desktop-ssh", "training": "qwen35-4b-srv148-ssh"}
         params = cfg.get("policy_params") or DEFAULT_POLICY_PARAMS
         active_id = self.modeling.active_id() if self.modeling is not None else "default_lab_twin"
-        try:
-            active_proj = self.modeling.get_project(active_id) if self.modeling is not None else {}
-        except Exception:
-            active_proj = {}
-        obj_names = [o.get("name") for o in (active_proj.get("objects") or [])]
-        jobs_txt = "无"
-        if self.rsi is not None:
-            try:
-                jobs = self.rsi.list_jobs()[:3]
-                if jobs:
-                    jobs_txt = "；".join(
-                        f"{j['id']}({j.get('status')}, gen {j.get('current_gen')}/{j.get('generations')}, "
-                        f"heldout {((j.get('best') or {}).get('heldout_sr'))})" for j in jobs
-                    )
-            except Exception:
-                pass
+        profs_brief = "；".join(f"{p['id']}({p['name']})" for p in self.list_profiles())
+        scope_label = {"copilot": "全局", "modeling": "建模", "training": "自适应训练"}.get(scope, "全局")
+
+        base = (
+            f"你是 R2S2R Studio 后端交互 Copilot，当前作用域：{scope_label}（scope={scope}）。\n"
+            "你可以调用工具真实修改平台配置、建模和启动仿真训练，回答使用简洁中文。\n"
+            f"【当前配置】建模：model_engine={m_mod.get('model_engine')}, calibration={m_mod.get('calibration_mode')}, "
+            f"primitive={m_mod.get('primitive_type')}, 建模LLM={m_mod.get('llm_profile_id')}；"
+            f"训练：policy_model={t_mod.get('policy_model')}, hierarchy={t_mod.get('hierarchy')}, "
+            f"training_llm_enabled={t_mod.get('training_llm_enabled')}, 训练LLM={t_mod.get('training_llm_profile_id')}；"
+            f"作用域LLM分配：{json.dumps(scopes_map, ensure_ascii=False)}。\n"
+            f"【可选LLM列表】{profs_brief}\n"
+            f"【建模模型选项】{list(MODELING_ENGINES.keys())}；【策略模型】{list(POLICY_MODELS.keys())}；【分层结构】{list(HIERARCHIES.keys())}。\n"
+            "【工具规则】\n"
+            "1. 改建模模型/标定/形状先验/建模LLM：调用 update_model_config(section='modeling', patch={...})；改训练策略模型/分层/训练LLM开关：update_model_config(section='training', patch={...})；应用推荐预设：update_model_config(section='preset', preset='balanced_default'|'deep_llm'|'fast_pure')。\n"
+            "2. 改某环节交互 LLM（全局 copilot / 建模 modeling / 训练 training）：调用 set_scope_llm(scope, profile_id)。\n"
+            "3. 改物理技能参数（如 grasp_z 降低 1cm）用 modify_policy_model(params_patch={'grasp_z_delta': -0.01})；启动训练用 start_evolution_training（支持传 policy_model/hierarchy）；改场景布局用 modify_twin_scene 或 start_modeling。\n"
+            "4. 执行后如实总结修改前→修改后数值与结果，不编造结果，不声称驱动真实机械臂运动。\n"
+        )
+        if compact:
+            return base + '若不支持原生 tools，输出单个 JSON 代码块：{"tool": "工具名", "args": {}}。'
+
         param_lines = "\n".join(f"  - `{k}` = {params.get(k)}：{PARAM_DESCRIPTIONS.get(k, '')}" for k in PARAM_ORDER)
         return (
-            "你是 R2S2R Studio（Real2Sim2Real 双臂机器人自进化工作台）的后端交互 Copilot。"
-            "你可以通过工具函数真实操作平台：自动建模、修改场景、修改策略参数、启动 MuJoCo 仿真 RSI 自进化训练、"
-            "查看训练状态、切换实时仿真画面、生成真机部署包、录入真机反馈并启动再优化训练。\n\n"
-            "## 当前平台状态（实时注入）\n"
-            f"- 当前激活场景：`{active_id}`（{active_proj.get('name', '未命名')}），物体：{', '.join(str(x) for x in obj_names) or '无'}\n"
-            f"- 默认训练配置：mode={cfg.get('mode')}, difficulty={cfg.get('difficulty')}, generations={cfg.get('generations')}, "
-            f"pop_size={cfg.get('pop_size')}, heldout_seeds={cfg.get('heldout_seeds')}, mutation_scale={cfg.get('mutation_scale')}\n"
-            f"- 当前默认技能参数（单位米/无量纲，物理含义与范围）：\n{param_lines}\n"
-            f"- 最近训练任务：{jobs_txt}\n\n"
-            "## 工具调用规则\n"
-            "1. 需要执行操作或查询现状时，必须调用对应工具（原生 function calling）。工具参数必须严格符合 schema。\n"
-            "2. 用户说“把抓取高度降低 1.5 厘米 / 降低 1.5cm”等增量修改时，在 modify_policy_model 的 params_patch 中使用增量键："
-            "`{\"grasp_z_delta\": -0.015}`（单位米），不要自己猜当前值；工具会基于当前值计算并返回修改前后对照表。\n"
-            "3. 用户说“改变策略结构/换 MLP 策略”时可设 target=mlp_policy；说“重启训练/马上重新训练”时传 restart_training=true；"
-            "需要新建训练任务时调用 start_evolution_training。\n"
-            "4. 修改场景优先用 modify_twin_scene 的结构化字段；若只有自然语言指令，放进 instruction 参数。\n"
-            "5. 真机部署安全门禁：create_deployment 只生成部署包（默认 dry-run），你绝不要声称可以直接驱动真实机械臂运动。\n"
-            "6. 执行完工具后，用简洁清晰的中文向用户总结：做了什么、关键数值变化（修改前→修改后）、任务 ID 与当前状态、下一步建议。\n"
-            "7. 若当前端点不支持原生 tools 参数，请只输出一个 JSON 代码块：\n"
-            "```json\n{\"tool\": \"工具名\", \"args\": {}}\n```\n"
-            "一次只调用一个工具；收到“工具执行结果”后继续决定下一步或给出最终中文回复。\n"
-            "8. 不要编造不存在的任务 ID、数值或结果；不确定时先调用 get_platform_overview 或 get_training_status。"
+            base + "\n"
+            f"当前激活场景：`{active_id}`；默认训练超参：difficulty={cfg.get('difficulty')}, generations={cfg.get('generations')}, pop_size={cfg.get('pop_size')}。\n"
+            f"当前技能参数：\n{param_lines}\n"
+            '若端点不支持原生 tools，只输出单个 JSON 代码块：```json\n{"tool": "工具名", "args": {}}\n```。'
         )
 
     # -------------------------------------------------------- tool execution
@@ -553,6 +744,84 @@ class AgentService:
                    f"当前默认参数 grasp_z={cfg.get('policy_params', {}).get('grasp_z')}")
         return {"ok": True, "result": result, "summary": summary}
 
+    def _resolve_profile_keyword(self, raw: str) -> str:
+        txt = (raw or "").strip()
+        if not txt:
+            raise ValueError("profile_id 不能为空")
+        if txt in self._profiles:
+            return txt
+        low = txt.lower()
+        alias_rules = [
+            (("deepseek", "v4.1", "opencode"), "opencode-deepseek-flash"),
+            (("muse", "桌面30b", "桌面 30b"), "muse-30b-desktop-ssh"),
+            (("35b", "a3b"), "qwen36-35b-lms-ssh"),
+            (("27b",), "qwen36-27b-lms-ssh"),
+            (("4b", "qwen3.5", "小模型"), "qwen35-4b-srv148-ssh"),
+            (("本地openai", "local-openai"), "local-openai"),
+        ]
+        for keys, pid in alias_rules:
+            if any(k in low for k in keys) and pid in self._profiles:
+                return pid
+        for pid, p in self._profiles.items():
+            blob = f"{p.get('name', '')} {p.get('model', '')}".lower()
+            if low in blob:
+                return pid
+        raise KeyError(f"找不到匹配的 LLM 配置：'{txt}'，可先调用 get_model_options 查看可选 ID")
+
+    def _tool_get_model_options(self, args: dict[str, Any]) -> dict[str, Any]:
+        opts = self.model_cfg.get() if self.model_cfg is not None else {}
+        llms = self.list_profiles()
+        return {
+            "ok": True,
+            "result": {"config": opts, "llm_profiles": llms},
+            "summary": (
+                f"当前建模引擎={opts.get('modeling', {}).get('model_engine')}，"
+                f"策略模型={opts.get('training', {}).get('policy_model')}，"
+                f"分层={opts.get('training', {}).get('hierarchy')}；"
+                f"作用域 LLM：{json.dumps(opts.get('llm_scopes') or {}, ensure_ascii=False)}；可选 LLM 共 {len(llms)} 个"
+            ),
+        }
+
+    def _tool_update_model_config(self, args: dict[str, Any]) -> dict[str, Any]:
+        if self.model_cfg is None:
+            raise RuntimeError("统一模型配置中心未挂载")
+        section = str(args.get("section") or "")
+        preset = args.get("preset")
+        before = self.model_cfg.get()
+        if section == "preset" or (preset and section not in ("modeling", "training", "llm_scopes")):
+            after = self.model_cfg.update({"preset": preset or "balanced_default"})
+        elif section in ("modeling", "training", "llm_scopes"):
+            after = self.model_cfg.update({"section": section, "patch": args.get("patch") or {}})
+        else:
+            patch = args.get("patch") if isinstance(args.get("patch"), dict) else (args if section == "" else {})
+            after = self.model_cfg.update(patch if isinstance(patch, dict) else {})
+        changes: list[str] = []
+        for grp in ("modeling", "training", "llm_scopes"):
+            b_g, a_g = before.get(grp) or {}, after.get(grp) or {}
+            for k, v in a_g.items():
+                if b_g.get(k) != v:
+                    changes.append(f"{grp}.{k}: {b_g.get(k)} → {v}")
+        summary = "模型与分层配置已更新：" + ("；".join(changes) if changes else "所选配置与当前一致（无字段变化）")
+        return {"ok": True, "result": {"config": after, "changes": changes}, "summary": summary}
+
+    def _tool_set_scope_llm(self, args: dict[str, Any]) -> dict[str, Any]:
+        if self.model_cfg is None:
+            raise RuntimeError("统一模型配置中心未挂载")
+        scope = str(args.get("scope") or "copilot")
+        if scope not in ("copilot", "modeling", "training"):
+            raise ValueError("scope 必须是 copilot / modeling / training")
+        raw_pid = str(args.get("profile_id") or args.get("llm_profile_id") or "")
+        pid = self._resolve_profile_keyword(raw_pid)
+        before_cfg = self.model_cfg.get()
+        after_cfg = self.model_cfg.update({"section": "llm_scopes", "patch": {scope: pid}})
+        pub = self._public_profile(pid)
+        label_map = {"copilot": "全局自然语言交互", "modeling": "建模环节", "training": "自适应训练"}
+        return {
+            "ok": True,
+            "result": {"scope": scope, "profile": pub, "llm_scopes": after_cfg["llm_scopes"]},
+            "summary": f"已将{label_map[scope]} LLM 设置为 {pub['name']}（{pid}，模型 {pub['model']}，通道 {pub['transport']}）",
+        }
+
     def _tool_start_modeling(self, args: dict[str, Any]) -> dict[str, Any]:
         if self.modeling is None:
             raise RuntimeError("建模服务未配置")
@@ -573,7 +842,8 @@ class AgentService:
                 project = self.modeling.get_project(pid)
             summary = f"已基于场景 {pid} 按描述“{description or '(仅查看)'}”更新，当前物体：{', '.join(o['name'] for o in project.get('objects') or [])}"
             return {"ok": True, "result": {"project": project}, "summary": summary}
-        project = self.modeling.create_project(name, description, [], 25.0, "auto_cv", "")
+        model_opts = args.get("model_opts") if isinstance(args.get("model_opts"), dict) else None
+        project = self.modeling.create_project(name, description, [], 25.0, "auto_cv", "", model_opts=model_opts)
         if project.get("status") != "done":
             return {"ok": False, "result": {"project": project}, "summary": f"建模未完成：{project.get('stage_text')}"}
         objs = ", ".join(f"{o['name']}({o['pos'][0]:.2f},{o['pos'][1]:.2f})" for o in project.get("objects") or [])
@@ -729,7 +999,7 @@ class AgentService:
         if self.rsi is None:
             raise RuntimeError("训练引擎未配置")
         body: dict[str, Any] = {}
-        for k in ("task_nl", "mode", "difficulty", "generations", "pop_size", "scene_id", "policy_params", "focus_hint", "mutation_scale", "heldout_seeds", "name"):
+        for k in ("task_nl", "mode", "difficulty", "generations", "pop_size", "scene_id", "policy_params", "focus_hint", "mutation_scale", "heldout_seeds", "name", "policy_model", "hierarchy", "training_llm_enabled", "training_llm_profile_id"):
             if args.get(k) is not None:
                 body[k] = args[k]
         job = self.rsi.create_job(body)
@@ -934,99 +1204,311 @@ class AgentService:
             calls.append((name, args))
         return calls[:4]
 
-    def chat(self, message: str, profile_id: str | None = None, session_id: str | None = None) -> dict[str, Any]:
-        pid = profile_id or "local-openai"
-        with self._lock:
-            if pid not in self._profiles:
-                raise KeyError(f"模型配置不存在: {pid}")
-            profile = copy.deepcopy(self._profiles[pid])
-            api_key = self._effective_key(pid)
-            extra_headers = dict(self._headers.get(pid) or {})
-            sid = session_id or ("sess_" + uuid.uuid4().hex[:10])
-            history = copy.deepcopy(self._sessions.get(sid) or [])
-        base_url = profile.get("base_url") or ""
-        model = profile.get("model") or "m"
-        working: list[dict[str, Any]] = history + [{"role": "user", "content": message or ""}]
-        tool_calls_log: list[dict[str, Any]] = []
-        native_tools = True
-        final_reply: str | None = None
-        model_used = model
-        last_err: Exception | None = None
+    def _resolve_chat_profile(self, profile_id: str | None, scope: str) -> str:
+        if profile_id:
+            return profile_id
+        if self.model_cfg is not None:
+            sid = self._scope_llm_id(scope)
+            if sid:
+                return sid
+        return "local-openai"
 
-        for _round in range(6):
-            messages = [{"role": "system", "content": self._system_prompt()}] + working
-            try:
-                data, _url, used_tools = self._post_chat(
-                    base_url, model, messages, api_key=api_key, extra_headers=extra_headers,
-                    tools=TOOLS if native_tools else None, temperature=0.2, max_tokens=2048, timeout=120.0,
-                )
-                if not used_tools:
-                    native_tools = False
-                if isinstance(data, dict) and data.get("model"):
-                    model_used = str(data.get("model"))
-            except Exception as e:
-                last_err = e
-                break
-            try:
-                msg = data["choices"][0]["message"]
-            except Exception:
-                last_err = RuntimeError("LLM 响应缺少 choices[0].message")
-                break
-            content = msg.get("content") or ""
-            if not isinstance(content, str):
-                content = str(content)
-            tcs = msg.get("tool_calls") or []
-            if not content and not tcs and isinstance(msg.get("reasoning_content"), str):
-                content = msg["reasoning_content"]
-            if tcs:
-                working.append({"role": "assistant", "content": content, "tool_calls": tcs})
-                for tc in tcs:
-                    fn = tc.get("function") or {}
-                    name = fn.get("name") or tc.get("name") or ""
-                    raw_args = fn.get("arguments")
-                    if raw_args is None:
-                        raw_args = tc.get("arguments") or "{}"
-                    try:
-                        args = json.loads(raw_args) if isinstance(raw_args, str) else (raw_args or {})
-                    except Exception:
-                        args = {}
-                    if not isinstance(args, dict):
-                        args = {}
-                    res = self.execute_tool(name, args)
-                    tool_calls_log.append({
-                        "name": name, "args": args, "ok": bool(res.get("ok")),
-                        "result_summary": str(res.get("summary") or "")[:600],
-                    })
-                    working.append({
-                        "role": "tool",
-                        "tool_call_id": tc.get("id") or f"call_{len(tool_calls_log)}",
-                        "content": json.dumps({
-                            "ok": res.get("ok"),
-                            "summary": res.get("summary"),
-                            "result": _shrink(res.get("result")),
-                        }, ensure_ascii=False, default=str)[:4000],
-                    })
-                continue
-            calls = self._extract_json_tool_calls(content)
-            if calls:
-                executed_start = len(tool_calls_log)
-                for name, args in calls:
-                    res = self.execute_tool(name, args)
-                    tool_calls_log.append({
-                        "name": name, "args": args, "ok": bool(res.get("ok")),
-                        "result_summary": str(res.get("summary") or "")[:600],
-                    })
-                if len(tool_calls_log) > executed_start:
-                    working.append({"role": "assistant", "content": content})
-                    feedback_lines = [
-                        f"- {c['name']}（{'成功' if c['ok'] else '失败'}）：{c['result_summary']}"
-                        for c in tool_calls_log[executed_start:]
-                    ]
-                    working.append({"role": "user", "content": "工具执行结果：\n" + "\n".join(feedback_lines)})
+    def complete_text(self, prompt: str, scope: str = "copilot", profile_id: str | None = None,
+                      system: str | None = None, timeout: float = 60.0, max_tokens: int = 1000) -> dict[str, Any]:
+        try:
+            pid = self._resolve_chat_profile(profile_id, scope)
+            with self._lock:
+                if pid not in self._profiles:
+                    raise KeyError(f"模型配置不存在: {pid}")
+                profile = copy.deepcopy(self._profiles[pid])
+                api_key = self._effective_key(pid)
+                extra_headers = dict(self._headers.get(pid) or {})
+            msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
+            data, _u, _ut = self._post_chat(
+                profile.get("base_url") or "", profile.get("model") or "m", msgs,
+                api_key=api_key, extra_headers=extra_headers, tools=None, temperature=0.2,
+                max_tokens=max_tokens, timeout=timeout,
+                transport=profile.get("transport") or "http", ssh_host_id=profile.get("ssh_host_id") or "",
+                extra_body=profile.get("extra_body"),
+            )
+            msg = data["choices"][0]["message"]
+            txt = msg.get("content") or msg.get("reasoning_content") or ""
+            return {"ok": True, "text": str(txt), "model": str(data.get("model") or profile.get("model")), "profile_id": pid}
+        except Exception as e:
+            return {"ok": False, "error": str(e)[:300], "text": "", "profile_id": profile_id or ""}
+
+    def complete_multimodal(self, prompt: str, images_b64: list[str] | None = None, scope: str = "modeling",
+                            profile_id: str | None = None, timeout: float = 60.0, max_tokens: int = 1200) -> dict[str, Any]:
+        pid = self._resolve_chat_profile(profile_id, scope)
+        use_vision = bool(images_b64) and self.profile_supports_vision(pid)
+        if not use_vision:
+            r = self.complete_text(prompt, scope=scope, profile_id=pid, timeout=timeout, max_tokens=max_tokens)
+            r["vision_used"] = False
+            return r
+        try:
+            with self._lock:
+                profile = copy.deepcopy(self._profiles[pid])
+                api_key = self._effective_key(pid)
+                extra_headers = dict(self._headers.get(pid) or {})
+            content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+            for uri in (images_b64 or [])[:4]:
+                content.append({"type": "image_url", "image_url": {"url": uri}})
+            data, _u, _ut = self._post_chat(
+                profile.get("base_url") or "", profile.get("model") or "m",
+                [{"role": "user", "content": content}],
+                api_key=api_key, extra_headers=extra_headers, tools=None, temperature=0.2,
+                max_tokens=max_tokens, timeout=timeout,
+                transport=profile.get("transport") or "http", ssh_host_id=profile.get("ssh_host_id") or "",
+                extra_body=profile.get("extra_body"),
+            )
+            msg = data["choices"][0]["message"]
+            txt = msg.get("content") or msg.get("reasoning_content") or ""
+            return {"ok": True, "text": str(txt), "model": str(data.get("model") or profile.get("model")), "profile_id": pid, "vision_used": True}
+        except Exception as e:
+            return {"ok": False, "error": str(e)[:300], "text": "", "profile_id": pid, "vision_used": False}
+
+    # ------------------------------------------------- NL config rule fallback
+    def _nl_config_fallback(self, message: str) -> list[tuple[str, dict[str, Any]]]:
+        """Deterministic NL config-modification fallback (Chinese) when an LLM
+        fails to emit tool calls (e.g. tiny local model / offline endpoint)."""
+        m = (message or "").strip()
+        if not m or not any(k in m for k in ("换", "改", "切", "设", "选", "用", "开启", "关闭", "打开", "关掉", "恢复", "默认")):
+            return []
+        out: list[tuple[str, dict[str, Any]]] = []
+
+        # Preset restore
+        if any(k in m for k in ("恢复默认", "默认推荐配置", "恢复推荐", "重置配置")) and any(k in m for k in ("配置", "默认")):
+            out.append(("update_model_config", {"section": "preset", "preset": "balanced_default"}))
+            return out[:2]
+
+        # Scope LLM assignment per clause (supports combined instructions)
+        known_kw = ("deepseek", "DeepSeek", "muse", "Muse", "35b", "35B", "27b", "27B", "4b", "4B", "qwen3.5", "Qwen3.5", "小模型")
+        clauses = [c.strip() for c in re.split(r"[，,；;。\n]", m) if c.strip()]
+        for cl in clauses:
+            cl_llm = any(k in cl for k in ("llm", "LLM", "大模型", "交互模型", "对话模型", "语言模型"))
+            cl_scope = None
+            if cl_llm or "交互" in cl:
+                has_m = any(k in cl for k in ("建模", "场景建模"))
+                has_t = any(k in cl for k in ("训练", "自适应", "进化"))
+                if has_m and not has_t:
+                    cl_scope = "modeling"
+                elif has_t and not has_m:
+                    cl_scope = "training"
+                elif any(k in cl for k in ("全局", "交互", "copilot", "Copilot")):
+                    cl_scope = "copilot"
+            if cl_scope and any(k in cl for k in ("换成", "切换", "改为", "改成", "设为", "设置为", "使用", "用", "指定")):
+                if any(k in cl for k in known_kw):
+                    out.append(("set_scope_llm", {"scope": cl_scope, "profile_id": cl}))
+
+        # Modeling engine
+        m_patch: dict[str, Any] = {}
+        if "建模" in m or "标定" in m:
+            if any(k in m for k in ("运动前景", "背景减除", "帧差")):
+                m_patch["model_engine"] = "cv_motion"
+            elif any(k in m for k in ("vlm", "VLM", "视觉大模型辅助", "多模态建模")):
+                m_patch["model_engine"] = "vlm_assisted"
+            elif any(k in m for k in ("llm_scene", "语义建模", "大模型建模", "LLM 建模")):
+                m_patch["model_engine"] = "llm_scene"
+            elif any(k in m for k in ("纯视觉", "经典视觉", "色块基线", "传统视觉")):
+                m_patch["model_engine"] = "cv_color"
+            if "圆柱" in m:
+                m_patch["primitive_type"] = "cylinder"
+            elif "长方体" in m or "方块形状" in m:
+                m_patch["primitive_type"] = "box"
+            if "不用标定板" in m or "桌面平面标定" in m or "固定平面" in m:
+                m_patch["calibration_mode"] = "table_plane"
+            elif "aruco" in m.lower() or "标定板" in m:
+                m_patch["calibration_mode"] = "aruco"
+        if m_patch:
+            out.append(("update_model_config", {"section": "modeling", "patch": m_patch}))
+
+        # Training model / hierarchy
+        t_patch: dict[str, Any] = {}
+        if any(k in m for k in ("训练", "分层", "层级", "结构", "策略模型", "自适应")):
+            if any(k in m for k in ("三层", "三级", "three_level", "语言规划")):
+                t_patch["hierarchy"] = "three_level"
+            elif any(k in m for k in ("两层", "二级", "双层", "two_level")):
+                t_patch["hierarchy"] = "two_level"
+            elif any(k in m for k in ("单层", "扁平", "不分层", "flat", "端到端")):
+                t_patch["hierarchy"] = "flat"
+            if "MLP" in m or "mlp" in m or "神经网络" in m:
+                t_patch["policy_model"] = "mlp_32" if ("32" in m) else "mlp_16"
+            elif any(k in m for k in ("技能状态机", "可解释策略", "技能参数")):
+                t_patch["policy_model"] = "skill_fsm"
+            if any(k in m for k in ("llm", "LLM", "大模型")) and any(k in m for k in ("训练", "自适应")):
+                if any(k in m for k in ("开启", "打开", "启用")) and any(k in m for k in ("辅助", "先验", "顾问", "LLM", "大模型")):
+                    t_patch["training_llm_enabled"] = True
+                elif any(k in m for k in ("关闭", "关掉", "停用")):
+                    t_patch["training_llm_enabled"] = False
+        if t_patch:
+            out.append(("update_model_config", {"section": "training", "patch": t_patch}))
+
+        # Deduplicate by tool+canonical args
+        seen = set()
+        uniq = []
+        for name, args in out:
+            key = (name, json.dumps(args, ensure_ascii=False, sort_keys=True))
+            if key not in seen:
+                seen.add(key)
+                uniq.append((name, args))
+        return uniq[:3]
+
+    def chat(self, message: str, profile_id: str | None = None, session_id: str | None = None,
+             scope: str | None = None, images: list[str] | None = None) -> dict[str, Any]:
+        scope = scope if scope in ("copilot", "modeling", "training") else "copilot"
+        explicit_pid = bool(profile_id)
+        pid = self._resolve_chat_profile(profile_id, scope)
+        candidates = [pid]
+        if not explicit_pid:
+            for fb in ("opencode-deepseek-flash", "qwen35-4b-srv148-ssh", "muse-30b-desktop-ssh"):
+                if fb != pid and fb not in candidates:
+                    candidates.append(fb)
+
+        last_err: Exception | None = None
+        tool_calls_log: list[dict[str, Any]] = []
+        final_reply: str | None = None
+        model_used = ""
+        effective_pid = pid
+        fallback_from: str | None = None
+
+        for cand_idx, cand_pid in enumerate(candidates):
+            with self._lock:
+                if cand_pid not in self._profiles:
+                    if explicit_pid:
+                        raise KeyError(f"模型配置不存在: {cand_pid}")
                     continue
-            final_reply = content.strip()
-            working.append({"role": "assistant", "content": final_reply})
-            break
+                profile = copy.deepcopy(self._profiles[cand_pid])
+                api_key = self._effective_key(cand_pid)
+                extra_headers = dict(self._headers.get(cand_pid) or {})
+                sid = session_id or ("sess_" + uuid.uuid4().hex[:10])
+                history = copy.deepcopy(self._sessions.get(sid) or [])
+            compact = int(profile.get("context_tokens") or 32768) <= 4096
+            base_url = profile.get("base_url") or ""
+            model = profile.get("model") or "m"
+            transport = profile.get("transport") or "http"
+            ssh_host_id = profile.get("ssh_host_id") or ""
+            extra_body = profile.get("extra_body") if isinstance(profile.get("extra_body"), dict) else {}
+            if profile.get("reasoning_effort") and "chat_template_kwargs" not in extra_body:
+                extra_body = {**extra_body, "reasoning_effort": profile["reasoning_effort"]}
+            scoped_tools = self._scoped_tools(scope, compact)
+
+            user_content: Any = message or ""
+            if images and scope == "modeling":
+                content_blocks: list[dict[str, Any]] = [{"type": "text", "text": message or ""}]
+                for uri in images[:3]:
+                    content_blocks.append({"type": "image_url", "image_url": {"url": uri}})
+                user_content = content_blocks
+            working: list[dict[str, Any]] = (history[-6:] if compact else history) + [{"role": "user", "content": user_content}]
+            native_tools = True
+            cand_reply: str | None = None
+            cand_tools: list[dict[str, Any]] = []
+            cand_err: Exception | None = None
+            max_tokens = 1024 if compact else 2048
+
+            for _round in range(6):
+                sys_prompt = self._system_prompt(scope, compact=compact)
+                messages = [{"role": "system", "content": sys_prompt}] + working
+                try:
+                    data, _url, used_tools = self._post_chat(
+                        base_url, model, messages, api_key=api_key, extra_headers=extra_headers,
+                        tools=scoped_tools if native_tools else None, temperature=0.2, max_tokens=max_tokens,
+                        timeout=45.0 if transport == "ssh" else 120.0,
+                        transport=transport, ssh_host_id=ssh_host_id, extra_body=extra_body,
+                    )
+                    if not used_tools:
+                        native_tools = False
+                    if isinstance(data, dict) and data.get("model"):
+                        model_used = str(data.get("model"))
+                except Exception as e:
+                    cand_err = e
+                    break
+                try:
+                    msg = data["choices"][0]["message"]
+                except Exception:
+                    cand_err = RuntimeError("LLM 响应缺少 choices[0].message")
+                    break
+                content = msg.get("content") or ""
+                if not isinstance(content, str):
+                    content = str(content)
+                tcs = msg.get("tool_calls") or []
+                reasoning_txt = msg.get("reasoning_content") if isinstance(msg.get("reasoning_content"), str) else ""
+                scan_txt = content if content.strip() else (reasoning_txt or "")
+                if tcs:
+                    working.append({"role": "assistant", "content": content, "tool_calls": tcs})
+                    for tc in tcs:
+                        fn = tc.get("function") or {}
+                        name = fn.get("name") or tc.get("name") or ""
+                        raw_args = fn.get("arguments")
+                        if raw_args is None:
+                            raw_args = tc.get("arguments") or "{}"
+                        try:
+                            args = json.loads(raw_args) if isinstance(raw_args, str) else (raw_args or {})
+                        except Exception:
+                            args = {}
+                        if not isinstance(args, dict):
+                            args = {}
+                        res = self.execute_tool(name, args)
+                        cand_tools.append({
+                            "name": name, "args": args, "ok": bool(res.get("ok")),
+                            "result_summary": str(res.get("summary") or "")[:600],
+                        })
+                        working.append({
+                            "role": "tool",
+                            "tool_call_id": tc.get("id") or f"call_{len(cand_tools)}",
+                            "content": json.dumps({
+                                "ok": res.get("ok"), "summary": res.get("summary"),
+                                "result": _shrink(res.get("result")),
+                            }, ensure_ascii=False, default=str)[:3500],
+                        })
+                    continue
+                calls = self._extract_json_tool_calls(scan_txt)
+                if calls:
+                    executed_start = len(cand_tools)
+                    for name, args in calls:
+                        res = self.execute_tool(name, args)
+                        cand_tools.append({
+                            "name": name, "args": args, "ok": bool(res.get("ok")),
+                            "result_summary": str(res.get("summary") or "")[:600],
+                        })
+                    if len(cand_tools) > executed_start:
+                        working.append({"role": "assistant", "content": content or scan_txt})
+                        feedback_lines = [
+                            f"- {c['name']}（{'成功' if c['ok'] else '失败'}）：{c['result_summary']}"
+                            for c in cand_tools[executed_start:]
+                        ]
+                        working.append({"role": "user", "content": "工具执行结果：\n" + "\n".join(feedback_lines)})
+                        continue
+                cand_reply = content.strip()
+                working.append({"role": "assistant", "content": cand_reply})
+                break
+
+            if cand_reply or cand_tools or explicit_pid or cand_idx == len(candidates) - 1:
+                final_reply = cand_reply
+                tool_calls_log = cand_tools
+                last_err = cand_err
+                effective_pid = cand_pid
+                if cand_idx > 0:
+                    fallback_from = candidates[0]
+                if cand_reply or cand_tools or explicit_pid:
+                    break
+
+        # Deterministic NL rule fallback for config commands when LLM didn't invoke tools
+        if not tool_calls_log:
+            nl_actions = self._nl_config_fallback(message)
+            if nl_actions:
+                fb_lines = []
+                for name, args in nl_actions:
+                    res = self.execute_tool(name, args)
+                    tool_calls_log.append({
+                        "name": name, "args": args, "ok": bool(res.get("ok")),
+                        "result_summary": str(res.get("summary") or "")[:600],
+                    })
+                    fb_lines.append(("✅ " if res.get("ok") else "⚠️ ") + str(res.get("summary") or ""))
+                note = "（已通过自然语言规则引擎执行配置修改）" if last_err is not None or not final_reply else ""
+                if last_err is not None or not final_reply:
+                    final_reply = "\n".join(fb_lines) + (f"\n（备注：LLM 端点调用未成功：{str(last_err)[:160]}，已使用规则兜底完成配置修改）" if last_err else "")
+                else:
+                    final_reply = (final_reply or "") + "\n\n" + "\n".join(fb_lines) + note
 
         if not final_reply:
             if tool_calls_log:
@@ -1041,7 +1523,6 @@ class AgentService:
             else:
                 final_reply = "模型未返回有效内容，请检查端点与模型配置。"
 
-        # store only plain text turns in session history (keeps tool schemas portable)
         text_turns = [
             {"role": m["role"], "content": m["content"]}
             for m in working
@@ -1049,10 +1530,19 @@ class AgentService:
         ]
         with self._lock:
             self._sessions[sid] = text_turns[-12:]
+        eff_model = model_used
+        try:
+            eff_pub = self._public_profile(effective_pid)
+        except Exception:
+            eff_pub = {"name": effective_pid, "model": model_used}
         return {
             "reply": final_reply,
             "session_id": sid,
-            "model_used": model_used or model,
+            "model_used": eff_model or eff_pub.get("model") or "",
+            "profile_id": effective_pid,
+            "profile_name": eff_pub.get("name") or effective_pid,
+            "scope": scope,
+            "fallback_from": fallback_from,
             "tool_calls": tool_calls_log,
             "snapshot": self._snapshot(),
         }
@@ -1074,13 +1564,17 @@ class AgentService:
         try:
             data, _url, _used = self._post_chat(
                 url_base, model_name,
-                [{"role": "user", "content": "ping. Reply with the single word: pong"}],
-                api_key=key, extra_headers=headers, tools=None, temperature=0.0, max_tokens=16, timeout=30.0,
+                [{"role": "user", "content": "只回复两个字：正常"}],
+                api_key=key, extra_headers=headers, tools=None, temperature=0.0, max_tokens=64,
+                timeout=35.0 if prof.get("transport") == "ssh" else 30.0,
+                transport=prof.get("transport") or "http", ssh_host_id=prof.get("ssh_host_id") or "",
+                extra_body=prof.get("extra_body"),
             )
             latency = int(round((time.time() - t0) * 1000))
             reply = ""
             try:
-                reply = data["choices"][0]["message"].get("content") or ""
+                _m = data["choices"][0]["message"]
+                reply = _m.get("content") or _m.get("reasoning_content") or ""
             except Exception:
                 reply = json.dumps(_shrink(data), ensure_ascii=False)[:120]
             return {"ok": True, "latency_ms": latency, "model": model_name, "reply_preview": reply[:160]}

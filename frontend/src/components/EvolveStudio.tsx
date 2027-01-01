@@ -4,7 +4,9 @@ import {
   getLiveState, listEvolveJobs, listTwinProjects, postLiveConfig,
   putDefaultEvolveConfig, stopEvolveJob,
 } from '../platformApi';
-import type { EvolveConfig, EvolveJob, LiveConfigBody, LiveState, TwinProject } from '../platformApi';
+import type { AgentProfile, EvolveConfig, EvolveJob, LiveConfigBody, LiveState, TwinProject } from '../platformApi';
+import { applyModelConfigPreset, getModelConfig } from '../platformApi';
+import { LLMManagerModal, MODEL_CFG_EVENT, ScopedCopilotCard, notifyModelConfigChanged } from './ModelConfigShared';
 
 const DEFAULT_TASK_NL = '把桌面左侧的方块安全抓起来放进中间的白色篮子里，避免碰倒其它物体';
 
@@ -141,6 +143,17 @@ export default function EvolveStudio({ onNavigate }: { onNavigate?: (tab: string
     return m;
   });
   const [taskNl, setTaskNl] = useState(DEFAULT_TASK_NL);
+  const [tAdv, setTAdv] = useState({
+    policy_model: 'skill_fsm', hierarchy: 'two_level',
+    training_llm_enabled: false, training_llm_profile_id: 'qwen35-4b-srv148-ssh', subgoal_prior_scale: 0.2,
+  });
+  const [tCatalog, setTCatalog] = useState<{
+    policy_models: Record<string, { label: string; desc?: string; mode?: string }>;
+    hierarchies: Record<string, { label: string; desc?: string }>;
+  }>({ policy_models: {}, hierarchies: {} });
+  const [llmProfiles, setLlmProfiles] = useState<AgentProfile[]>([]);
+  const [mMgrOpen, setMMgrOpen] = useState(false);
+  const [presetBusy, setPresetBusy] = useState(false);
   const [sceneId, setSceneId] = useState('default_lab_twin');
   const [twins, setTwins] = useState<TwinProject[]>([]);
   const [activeTwinId, setActiveTwinId] = useState('default_lab_twin');
@@ -189,6 +202,16 @@ export default function EvolveStudio({ onNavigate }: { onNavigate?: (tab: string
   const applyCfg = useCallback((cfg: EvolveConfig) => {
     if (!cfg || typeof cfg !== 'object') return;
     if (typeof cfg.mode === 'string' && cfg.mode) setMode(cfg.mode);
+    if (typeof cfg.policy_model === 'string' || typeof cfg.hierarchy === 'string'
+      || typeof cfg.training_llm_enabled === 'boolean' || typeof cfg.training_llm_profile_id === 'string') {
+      setTAdv((prev) => ({
+        policy_model: typeof cfg.policy_model === 'string' ? cfg.policy_model : prev.policy_model,
+        hierarchy: typeof cfg.hierarchy === 'string' ? cfg.hierarchy : prev.hierarchy,
+        training_llm_enabled: typeof cfg.training_llm_enabled === 'boolean' ? cfg.training_llm_enabled : prev.training_llm_enabled,
+        training_llm_profile_id: typeof cfg.training_llm_profile_id === 'string' ? cfg.training_llm_profile_id : prev.training_llm_profile_id,
+        subgoal_prior_scale: typeof cfg.subgoal_prior_scale === 'number' ? cfg.subgoal_prior_scale : prev.subgoal_prior_scale,
+      }));
+    }
     if (typeof cfg.difficulty === 'string' && cfg.difficulty) setDifficulty(cfg.difficulty);
     if (cfg.generations !== undefined) setGenerations(String(cfg.generations));
     if (cfg.pop_size !== undefined) setPopSize(String(cfg.pop_size));
@@ -245,6 +268,21 @@ export default function EvolveStudio({ onNavigate }: { onNavigate?: (tab: string
     }).catch((e: any) => {
       if (alive) setPageErr('读取默认训练配置失败：' + (e?.message || String(e)) + '（已使用内置默认值）');
     });
+    getModelConfig().then((r) => {
+      if (!alive || !r) return;
+      setTCatalog({ policy_models: r.config.options.policy_models, hierarchies: r.config.options.hierarchies });
+      setLlmProfiles(r.llm_profiles || []);
+      applyCfg(r.config.training as unknown as EvolveConfig);
+    }).catch(() => {});
+    const onModelCfgEvt = () => {
+      getModelConfig().then((r) => {
+        if (!r) return;
+        setTCatalog({ policy_models: r.config.options.policy_models, hierarchies: r.config.options.hierarchies });
+        setLlmProfiles(r.llm_profiles || []);
+        applyCfg(r.config.training as unknown as EvolveConfig);
+      }).catch(() => {});
+    };
+    window.addEventListener(MODEL_CFG_EVENT, onModelCfgEvt);
     listTwinProjects().then((r) => {
       if (!alive) return;
       const items = (r.items || []).filter((p) => p && p.status === 'done');
@@ -256,7 +294,7 @@ export default function EvolveStudio({ onNavigate }: { onNavigate?: (tab: string
       }
     }).catch(() => {});
     loadJobs(true);
-    return () => { alive = false; };
+    return () => { alive = false; window.removeEventListener(MODEL_CFG_EVENT, onModelCfgEvt); };
   }, [applyCfg, loadJobs]);
 
   /* 选中任务详情 */
@@ -349,7 +387,12 @@ export default function EvolveStudio({ onNavigate }: { onNavigate?: (tab: string
   };
 
   const buildConfigPayload = (): EvolveConfig => ({
-    mode,
+    mode: tAdv.policy_model === 'skill_fsm' ? 'skill_params' : 'mlp_es',
+    policy_model: tAdv.policy_model,
+    hierarchy: tAdv.hierarchy,
+    training_llm_enabled: tAdv.training_llm_enabled,
+    training_llm_profile_id: tAdv.training_llm_profile_id,
+    subgoal_prior_scale: tAdv.subgoal_prior_scale,
     difficulty,
     generations: num(generations, 12),
     pop_size: num(popSize, 12),
@@ -374,11 +417,37 @@ export default function EvolveStudio({ onNavigate }: { onNavigate?: (tab: string
 
   const restoreDefaultConfig = async () => {
     setSavingCfg(true); setPageErr(''); setPageNotice('');
-    const base: EvolveConfig = { ...FALLBACK_CFG, ...(defaultCfgRef.current || FALLBACK_CFG) };
-    applyCfg(base);
     try {
-      await putDefaultEvolveConfig({ config: base });
-      setPageNotice('已恢复默认配置，并同步保存到后端');
+      const r = await applyModelConfigPreset('balanced_default');
+      const merged: EvolveConfig = { ...(r.config.training as unknown as EvolveConfig) };
+      applyCfg(merged);
+      defaultCfgRef.current = merged;
+      notifyModelConfigChanged();
+      setPageNotice('已恢复平台推荐默认配置（经典视觉建模；两层分层 Harness + 可解释技能策略），并已同步到后端');
+    } catch (e: any) {
+      setPageErr('恢复推荐默认配置失败：' + (e?.message || String(e)));
+    } finally {
+      setSavingCfg(false);
+    }
+  };
+
+  const applyQuickPreset = async (key: string) => {
+    setPresetBusy(true); setPageErr(''); setPageNotice('');
+    try {
+      const r = await applyModelConfigPreset(key);
+      applyCfg(r.config.training as unknown as EvolveConfig);
+      notifyModelConfigChanged();
+      setPageNotice(`已应用配置预设：${r.config.presets[key]?.label || key}`);
+    } catch (e: any) {
+      setPageErr('应用预设失败：' + (e?.message || String(e)));
+    } finally {
+      setPresetBusy(false);
+    }
+  };
+
+  const _unusedOldRestore = async () => {
+    try {
+      await putDefaultEvolveConfig({ config: FALLBACK_CFG });
     } catch (e: any) {
       setPageErr('已恢复界面默认值，但同步保存到后端失败：' + (e?.message || String(e)));
     } finally {
@@ -396,6 +465,11 @@ export default function EvolveStudio({ onNavigate }: { onNavigate?: (tab: string
         scene_id: sceneId || undefined,
         task_nl: taskNl.trim() || DEFAULT_TASK_NL,
         mode: cfg.mode,
+        policy_model: cfg.policy_model,
+        hierarchy: cfg.hierarchy,
+        training_llm_enabled: cfg.training_llm_enabled,
+        training_llm_profile_id: cfg.training_llm_profile_id,
+        subgoal_prior_scale: cfg.subgoal_prior_scale,
         difficulty: cfg.difficulty,
         generations: cfg.generations,
         pop_size: cfg.pop_size,
@@ -516,12 +590,70 @@ export default function EvolveStudio({ onNavigate }: { onNavigate?: (tab: string
             <span className="field-label">自然语言任务描述 task_nl</span>
             <textarea value={taskNl} onChange={(e) => setTaskNl(e.target.value)} rows={3} placeholder={DEFAULT_TASK_NL} />
           </label>
-          <label className="field">
-            <span className="field-label">训练层级 mode</span>
-            <select value={mode} onChange={(e) => setMode(e.target.value)}>
-              {modeOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-            </select>
-          </label>
+          <div style={{ border: '1px solid var(--border)', borderRadius: 10, padding: 12, background: 'var(--bg-soft)', marginBottom: 12 }}>
+            <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+              <b className="small">自适应策略模型与分层结构</b>
+              <button type="button" className="btn btn-sm btn-ghost" onClick={() => setMMgrOpen(true)}>管理 LLM</button>
+            </div>
+            <label className="field">
+              <span className="field-label">策略模型 policy_model</span>
+              <select value={tAdv.policy_model} onChange={(e) => {
+                const v = e.target.value;
+                setTAdv((p) => ({ ...p, policy_model: v }));
+                setMode(v === 'skill_fsm' ? 'skill_params' : 'mlp_es');
+              }}>
+                {(Object.keys(tCatalog.policy_models).length ? Object.entries(tCatalog.policy_models) : [
+                  ['skill_fsm', { label: '可解释技能状态机策略（8 物理参数，默认）' }],
+                  ['mlp_16', { label: '小型 MLP 策略（27→16→5）' }],
+                  ['mlp_32', { label: '中型 MLP 策略（27→32→5，ES 进化）' }],
+                ] as Array<[string, { label: string }]>).map(([k, v]) => (
+                  <option key={k} value={k}>{v.label}{k === 'skill_fsm' ? '（默认）' : ''}</option>
+                ))}
+              </select>
+              {tCatalog.policy_models[tAdv.policy_model]?.desc && (
+                <span className="small muted" style={{ lineHeight: 1.45 }}>{tCatalog.policy_models[tAdv.policy_model].desc}</span>
+              )}
+            </label>
+            <label className="field">
+              <span className="field-label">分层结构 hierarchy</span>
+              <select value={tAdv.hierarchy} onChange={(e) => setTAdv((p) => ({ ...p, hierarchy: e.target.value }))}>
+                {(Object.keys(tCatalog.hierarchies).length ? Object.entries(tCatalog.hierarchies) : [
+                  ['flat', { label: '单层端到端结构' }],
+                  ['two_level', { label: '两层分层 Harness（默认推荐）' }],
+                  ['three_level', { label: '三层语言规划（Token → 子目标 → 控制）' }],
+                ] as Array<[string, { label: string }]>).map(([k, v]) => (
+                  <option key={k} value={k}>{v.label}{k === 'two_level' ? '（默认推荐）' : ''}</option>
+                ))}
+              </select>
+              {tCatalog.hierarchies[tAdv.hierarchy]?.desc && (
+                <span className="small muted" style={{ lineHeight: 1.45 }}>{tCatalog.hierarchies[tAdv.hierarchy].desc}</span>
+              )}
+            </label>
+            {tAdv.hierarchy !== 'flat' && (
+              <label className="field">
+                <span className="field-label">子目标调制强度 subgoal_prior_scale（{tAdv.subgoal_prior_scale}）</span>
+                <input type="range" min={0.05} max={0.5} step={0.05} value={tAdv.subgoal_prior_scale} onChange={(e) => setTAdv((p) => ({ ...p, subgoal_prior_scale: Number(e.target.value) }))} />
+              </label>
+            )}
+            <label className="row" style={{ gap: 8, marginBottom: 8, cursor: 'pointer' }}>
+              <input type="checkbox" checked={tAdv.training_llm_enabled} onChange={(e) => setTAdv((p) => ({ ...p, training_llm_enabled: e.target.checked }))} />
+              <span className="small">训练开始时调用训练 LLM 生成初始参数先验（超时自动回退，可对比消融）</span>
+            </label>
+            <label className="field">
+              <span className="field-label">训练环节 LLM（训练先验/失败分析 + 下方训练交互助手）</span>
+              <select value={tAdv.training_llm_profile_id} onChange={(e) => setTAdv((p) => ({ ...p, training_llm_profile_id: e.target.value }))}>
+                {llmProfiles.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                {tAdv.training_llm_profile_id && !llmProfiles.some((p) => p.id === tAdv.training_llm_profile_id) && (
+                  <option value={tAdv.training_llm_profile_id}>{tAdv.training_llm_profile_id}</option>
+                )}
+              </select>
+            </label>
+            <div className="row" style={{ gap: 6 }}>
+              <button type="button" className="btn btn-sm btn-ghost" style={{ border: '1px solid var(--border)' }} disabled={presetBusy} onClick={() => applyQuickPreset('balanced_default')}>预设：默认平衡</button>
+              <button type="button" className="btn btn-sm btn-ghost" style={{ border: '1px solid var(--border)' }} disabled={presetBusy} onClick={() => applyQuickPreset('deep_llm')}>预设：三层大模型参与</button>
+              <button type="button" className="btn btn-sm btn-ghost" style={{ border: '1px solid var(--border)' }} disabled={presetBusy} onClick={() => applyQuickPreset('fast_pure')}>预设：极速纯算法</button>
+            </div>
+          </div>
           <label className="field">
             <span className="field-label">训练场景（来自建模工坊的已完成孪生场景）</span>
             <select value={sceneId} onChange={(e) => setSceneId(e.target.value)}>
@@ -857,6 +989,17 @@ export default function EvolveStudio({ onNavigate }: { onNavigate?: (tab: string
                 {selectedJob.error && (
                   <div className="notice notice-err mt-12">训练任务错误：{selectedJob.error}</div>
                 )}
+                {(selectedJob.policy_model || selectedJob.hierarchy) && (
+                  <div className="row mt-12" style={{ gap: 6, marginTop: 12 }}>
+                    {selectedJob.policy_model && <span className="badge badge-info">策略模型：{selectedJob.policy_model}</span>}
+                    {selectedJob.hierarchy && <span className="badge badge-info">分层：{selectedJob.hierarchy}</span>}
+                    {selectedJob.llm_assist && selectedJob.llm_assist.enabled && (
+                      <span className={`badge ${selectedJob.llm_assist.status === 'applied' ? 'badge-ok' : 'badge-warn'}`}>
+                        训练 LLM：{selectedJob.llm_assist.status}
+                      </span>
+                    )}
+                  </div>
+                )}
                 {selectedJob.policy_label && (
                   <div className="small muted mt-12">当前展示模型标签：{selectedJob.policy_label}</div>
                 )}
@@ -865,6 +1008,8 @@ export default function EvolveStudio({ onNavigate }: { onNavigate?: (tab: string
           </div>
         </div>
       </div>
+      <ScopedCopilotCard scope="training" />
+      <LLMManagerModal open={mMgrOpen} onClose={() => setMMgrOpen(false)} profiles={llmProfiles} onProfilesChanged={(items) => setLlmProfiles(items)} />
     </div>
   );
 }

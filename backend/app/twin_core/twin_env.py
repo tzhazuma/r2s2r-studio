@@ -141,23 +141,33 @@ def decode_normalized(vec: np.ndarray) -> dict[str, float]:
     return out
 
 
-def init_mlp_weights(seed: int = 0) -> np.ndarray:
+MLP32_HIDDEN = 32
+MLP32_DIM = MLP_OBS * MLP32_HIDDEN + MLP32_HIDDEN + MLP32_HIDDEN * MLP_ACT + MLP_ACT
+
+
+def mlp_hidden_for_size(n: int) -> int:
+    return MLP32_HIDDEN if int(n) == MLP32_DIM else MLP_HIDDEN
+
+
+def init_mlp_weights(seed: int = 0, hidden: int = MLP_HIDDEN) -> np.ndarray:
+    h = MLP32_HIDDEN if int(hidden) == MLP32_HIDDEN else MLP_HIDDEN
     rng = np.random.default_rng(20240101 + int(seed))
-    w1 = rng.normal(0.0, 0.25, size=(MLP_OBS, MLP_HIDDEN))
-    b1 = rng.normal(0.0, 0.05, size=(MLP_HIDDEN,))
-    w2 = rng.normal(0.0, 0.20, size=(MLP_HIDDEN, MLP_ACT))
+    w1 = rng.normal(0.0, 0.25, size=(MLP_OBS, h))
+    b1 = rng.normal(0.0, 0.05, size=(h,))
+    w2 = rng.normal(0.0, 0.20, size=(h, MLP_ACT))
     b2 = np.zeros(MLP_ACT)
     return np.concatenate([w1.reshape(-1), b1, w2.reshape(-1), b2])
 
 
 def mlp_forward(weights: np.ndarray, obs_features: np.ndarray) -> np.ndarray:
     w = np.asarray(weights, dtype=np.float64).reshape(-1)
-    i1 = MLP_OBS * MLP_HIDDEN
-    w1 = w[:i1].reshape(MLP_OBS, MLP_HIDDEN)
-    b1 = w[i1:i1 + MLP_HIDDEN]
-    i2 = i1 + MLP_HIDDEN
-    w2 = w[i2:i2 + MLP_HIDDEN * MLP_ACT].reshape(MLP_HIDDEN, MLP_ACT)
-    b2 = w[i2 + MLP_HIDDEN * MLP_ACT:i2 + MLP_HIDDEN * MLP_ACT + MLP_ACT]
+    nh = mlp_hidden_for_size(w.size)
+    i1 = MLP_OBS * nh
+    w1 = w[:i1].reshape(MLP_OBS, nh)
+    b1 = w[i1:i1 + nh]
+    i2 = i1 + nh
+    w2 = w[i2:i2 + nh * MLP_ACT].reshape(nh, MLP_ACT)
+    b2 = w[i2 + nh * MLP_ACT:i2 + nh * MLP_ACT + MLP_ACT]
     h = np.tanh(obs_features @ w1 + b1)
     return np.tanh(h @ w2 + b2)
 
@@ -531,7 +541,7 @@ class MLPEpisodeSession(_BaseEpisodeSession):
     def __init__(self, env: TwinRolloutEnv, weights, ep: dict[str, Any], trace: bool = False):
         super().__init__(env, ep, trace)
         w = np.asarray(weights, dtype=np.float64).reshape(-1)
-        if w.size != MLP_DIM:
+        if w.size not in (MLP_DIM, MLP32_DIM):
             w = np.resize(w, MLP_DIM).astype(np.float64)
         self.weights = w
         env.env.m.body_mass[env.env.b_blk] = float(ep.get("mass", env._default_mass))
