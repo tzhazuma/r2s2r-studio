@@ -20,3 +20,12 @@ frontend/dist/
 # OS
 .DS_Store
 Thumbs.db
+
+# Packaging outputs / build caches
+dist-packages/
+build/
+.pyinstaller-*
+packaging/.cache/
+packaging/.wheels/
+*.tmp.zip
+*.tmp.tar.gz

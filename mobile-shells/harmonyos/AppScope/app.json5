@@ -1,0 +1,10 @@
+{
+  "app": {
+    "bundleName": "com.r2s2r.studio",
+    "vendor": "r2s2r",
+    "versionCode": 1000000,
+    "versionName": "1.0.0",
+    "icon": "$media:layered_image",
+    "label": "$string:app_name"
+  }
+}

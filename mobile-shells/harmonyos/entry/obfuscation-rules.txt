@@ -1,0 +1,6 @@
+# Obfuscation is disabled for the entry module (see build-profile.json5).
+# Add project-specific keep rules here if you enable it for release builds.
+-enable-property-obfuscation
+-enable-toplevel-obfuscation
+-enable-filename-obfuscation
+-enable-export-obfuscation

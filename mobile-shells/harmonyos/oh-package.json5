@@ -1,0 +1,8 @@
+{
+  "name": "r2s2r-studio-harmonyos-shell",
+  "version": "1.0.0",
+  "modelVersion": "26.0.0",
+  "description": "R2S2R Studio HarmonyOS NEXT WebView shell",
+  "dependencies": {},
+  "devDependencies": {}
+}

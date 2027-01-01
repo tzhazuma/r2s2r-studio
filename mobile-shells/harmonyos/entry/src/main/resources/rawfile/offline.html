@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>无法连接到 R2S2R Studio</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: #0b1220;
+    color: #e2e8f0;
+    font-family: "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    display: flex;
+    justify-content: center;
+    padding: 28px 18px 40px;
+  }
+  .card {
+    width: 100%;
+    max-width: 520px;
+    background: #111a2e;
+    border: 1px solid rgba(56, 189, 248, 0.28);
+    border-radius: 20px;
+    padding: 26px 22px 24px;
+    box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+  }
+  .logo {
+    width: 64px; height: 64px;
+    border-radius: 16px;
+    background: #0b1220;
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    display: flex; align-items: center; justify-content: center;
+    margin-bottom: 18px;
+  }
+  .logo svg { width: 40px; height: 40px; display: block; }
+  h1 { font-size: 21px; margin: 0 0 8px; color: #f8fafc; }
+  p.sub { margin: 0 0 16px; color: #94a3b8; font-size: 14px; line-height: 1.6; }
+  .server {
+    background: #0b1220;
+    border: 1px dashed rgba(56, 189, 248, 0.45);
+    border-radius: 12px;
+    padding: 10px 14px;
+    font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
+    font-size: 14px;
+    color: #38bdf8;
+    word-break: break-all;
+    margin-bottom: 18px;
+  }
+  ol { margin: 0 0 22px; padding-left: 20px; color: #cbd5e1; font-size: 14px; line-height: 1.75; }
+  ol li { margin-bottom: 6px; }
+  code {
+    background: rgba(56, 189, 248, 0.12);
+    color: #7dd3fc;
+    border-radius: 5px;
+    padding: 1px 6px;
+    font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
+    font-size: 12.5px;
+    word-break: break-all;
+  }
+  .actions { display: flex; flex-direction: column; gap: 10px; }
+  button {
+    appearance: none;
+    border: none;
+    border-radius: 12px;
+    padding: 14px 16px;
+    font-size: 15px;
+    font-weight: 600;
+    cursor: pointer;
+    width: 100%;
+  }
+  button.primary { background: #38bdf8; color: #0b1220; }
+  button.secondary {
+    background: transparent;
+    color: #7dd3fc;
+    border: 1px solid rgba(56, 189, 248, 0.5);
+  }
+  .foot { margin-top: 18px; color: #64748b; font-size: 12px; text-align: center; line-height: 1.6; }
+</style>
+</head>
+<body>
+  <main class="card">
+    <div class="logo" aria-hidden="true">
+      <svg viewBox="0 0 512 512" xmlns="http://www.w3.org/2000/svg">
+        <path d="M256 104 L388 180 L388 332 L256 408 L124 332 L124 180 Z" fill="none" stroke="#38bdf8" stroke-width="28" stroke-linejoin="round"/>
+        <path d="M124 180 L224 238 M388 180 L288 238 M256 292 L256 408" fill="none" stroke="#38bdf8" stroke-width="28" stroke-linecap="round"/>
+        <circle cx="256" cy="238" r="48" fill="#38bdf8"/>
+      </svg>
+    </div>
+    <h1>无法连接到 R2S2R Studio 服务器</h1>
+    <p class="sub">当前填写的服务器地址：</p>
+    <div class="server" id="server">—</div>
+    <ol>
+      <li>确认手机与运行 R2S2R Studio 的电脑连接在<b>同一个 Wi-Fi / 局域网</b>。</li>
+      <li>在电脑上启动服务：运行项目根目录的 <code>start_studio.bat</code>（或 <code>start_studio.sh</code>），
+        也可以手动执行 <code>python -m uvicorn app.main:app --host 0.0.0.0 --port 8765</code>。</li>
+      <li>检查电脑防火墙是否放行 <code>8765</code> 端口（Windows 首次启动时请允许“专用网络”访问）。</li>
+      <li>确认地址里的 IP 是电脑当前的局域网 IP，端口号与启动日志一致（默认 <code>8765</code>）。</li>
+    </ol>
+    <div class="actions">
+      <button class="primary" type="button" onclick="sendAction('retry')">重新连接</button>
+      <button class="secondary" type="button" onclick="sendAction('settings')">修改服务器地址</button>
+    </div>
+    <div class="foot">R2S2R Studio 鸿蒙客户端 · 网页与接口由您自己的服务器同源提供</div>
+  </main>
+  <script>
+    (function () {
+      var el = document.getElementById('server');
+      var params = new URLSearchParams(window.location.search || '');
+      var server = params.get('server') || '';
+      el.textContent = server || '（尚未设置服务器地址）';
+      window.sendAction = function (action) {
+        if (window.r2s2rNative && typeof window.r2s2rNative[action] === 'function') {
+          window.r2s2rNative[action]();
+          return;
+        }
+        window.location.href = 'r2s2r-native://' + action;
+      };
+    })();
+  </script>
+</body>
+</html>

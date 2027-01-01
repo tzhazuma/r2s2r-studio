@@ -1,0 +1,9 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "description": "R2S2R Studio entry module (ArkTS Stage model WebView shell)",
+  "main": "",
+  "author": "",
+  "license": "MIT",
+  "dependencies": {}
+}

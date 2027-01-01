@@ -6,9 +6,17 @@ import Bench from './components/Bench';
 import PlannerLab from './components/PlannerLab';
 import Evolution from './components/Evolution';
 import Jobs from './components/Jobs';
+import TwinStudio from './components/TwinStudio';
+import EvolveStudio from './components/EvolveStudio';
+import Copilot from './components/Copilot';
+import DeployCenter from './components/DeployCenter';
 
 const NAV = [
   { id: 'overview', label: '总览看板', short: '总览', icon: '◈' },
+  { id: 'twin', label: '建模工坊', short: '建模', icon: '⬡' },
+  { id: 'evolve-studio', label: '自进化仿真', short: '仿真', icon: '◎' },
+  { id: 'copilot', label: 'Agent 助手', short: '助手', icon: '✦' },
+  { id: 'deploy', label: '真机部署', short: '部署', icon: '⇄' },
   { id: 'hosts', label: 'SSH 主机与回退', short: '主机', icon: '▣' },
   { id: 'bench', label: '推理基准优化', short: '基准', icon: '⚡' },
   { id: 'planner', label: '规则契约工作台', short: '规划', icon: '✦' },
@@ -93,6 +101,10 @@ export default function App() {
 
         <main className="content">
           {tab === 'overview' && <Overview onNavigate={go} />}
+          {tab === 'twin' && <TwinStudio onNavigate={go} />}
+          {tab === 'evolve-studio' && <EvolveStudio onNavigate={go} />}
+          {tab === 'copilot' && <Copilot />}
+          {tab === 'deploy' && <DeployCenter onNavigate={go} />}
           {tab === 'hosts' && <Hosts />}
           {tab === 'bench' && <Bench />}
           {tab === 'planner' && <PlannerLab />}

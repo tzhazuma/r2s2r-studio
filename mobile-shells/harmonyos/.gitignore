@@ -1,0 +1,27 @@
+/node_modules
+/oh_modules
+/local.properties
+/.idea
+/.hvigor
+/.preview
+/.appanalyzer
+/build
+**/build
+**/.test
+.cxx
+/.clangd
+/.clang-format
+/.clang-tidy
+oh-package-lock.json5
+/node_modules
+*.iml
+# 本地产物与签名材料（绝不提交）
+/dist
+__pycache__/
+*.p12
+*.p7b
+*.cer
+*.csr
+*.pem
+*.keystore
+*.jks

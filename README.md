@@ -1,6 +1,6 @@
 # R2S2R Studio — Real2Sim2Real 远程实验与推理优化工作台
 
-> **GitHub 仓库**：https://github.com/tzhazuma/r2s2r-studio ｜ **免前端构建预编译包（Release v1.0.0）**：https://github.com/tzhazuma/r2s2r-studio/releases/tag/v1.0.0
+> **GitHub 仓库**：https://github.com/tzhazuma/r2s2r-studio ｜ **最新完整平台多平台安装包（Release v1.1.0）**：https://github.com/tzhazuma/r2s2r-studio/releases/tag/v1.1.0
 
 R2S2R Studio 是一个面向机器人 Real2Sim2Real（Real2Sim → 仿真自进化 → Sim2Real）流程的**工程化、多平台、可配置远程 SSH 实验工作台**。它把分散在多台 GPU 服务器上的主机管理、大模型推理引擎基准下发、物理规则契约验证、RSI 自进化结果可视化与延迟/摩擦模拟整合到一个干净的客户端-服务端应用里。
 
@@ -65,6 +65,67 @@ R2S2R Studio 是一个面向机器人 Real2Sim2Real（Real2Sim → 仿真自进�
 | 任意服务器 / NAS / 云端 | `docker compose up -d --build`，映射 8765 端口和 `~/.ssh`（只读挂载私钥） |
 
 PWA 已内置 `manifest.webmanifest`、`sw.js`、SVG 与 192/512 PNG 图标，生产构建下自动注册 Service Worker，静态外壳支持离线缓存（API 与实时任务仍走在线请求）。
+
+## 平台新定位：从推理评测工具升级为完整 R2S2R 自进化平台
+
+除原有 SSH 远程运行与多引擎推理优化模块外，当前版本新增四个核心工作台（侧栏顶部前四位：建模工坊、自进化仿真、Agent 助手、真机部署）：
+
+1. **建模工坊（Real2Sim 自动建模）**
+   - 上传多张照片或实拍视频（内置静态 ffmpeg 抽帧，无需系统安装 ffmpeg），自动检测 ArUco 标定板做单应/外参标定；无标定板时回退到带物理尺寸过滤的桌面平面颜色块检测与多帧聚类。
+   - 自动生成经过 MuJoCo 实际加载校验的自包含 MJCF 场景（网格随包内嵌）与兼容 Isaac Sim 的 USDA 场景文件，并渲染透视、俯视和实拍检测叠加预览图。
+   - 支持原生 Canvas 3D 交互查看器（鼠标拖拽旋转、滚轮缩放）、物体坐标表直接修改/增删、纯自然语言描述布局建模，以及一键下载完整场景 zip。
+   - 支持将已下载场景再导入或直接使用建模得到的场景进入物理训练。诚实提示：纯 OpenCV 色块初检在手部入镜或杂物很多的画面上可能有少量误检，可在参数表逐个删改或用 Agent 对话修正。
+2. **自进化仿真（MuJoCo 物理 RSI）**
+   - 默认基于真实双臂 PiPER MuJoCo 物理模型（16 执行器）做参数化物理技能进化，也支持 MLP 策略权重进化模式；自然语言填写任务目标即可启动。
+   - 训练协议严谨：固定训练种子池（默认 10 种子）保证候选同条件比较，冠军在独立训练选择池（900000 段种子）锦标赛产生，heldout（700000 段）绝不参与选模型。
+   - 实时画面为后端 MuJoCo 离屏渲染的 MJPEG 流（支持透视/俯视、基线/进化后最佳/左右分屏对比），下方实时绘制训练池与隔离验证集成功率双折线曲线。
+3. **Agent 助手（后端工具调用智能体）**
+   - 内置 10 个平台工具，优先使用原生 OpenAI function calling，不支持 tools 参数的本地端点自动回退到 JSON 工具协议。
+   - 支持外部 API 或本地/服务器 OpenAI 端点（llama.cpp / vLLM / Basalt 等），例如桌面本地 Muse 服务地址 `http://<工作站IP>:18010/v1`。
+   - 自然语言即可修改场景、修改模型参数（支持增量如 `grasp_z_delta`）、改默认训练配置、启动训练、切实时画面、生成部署包和回传反馈再进化。
+   - 密钥安全：`api_key` 与自定义请求头仅保存在后端进程内存，绝不落盘。若使用 OpenCode Go API，可在界面“自定义请求头”填 `{"x-opencode-session": "..."}`，或通过环境变量提供：`OPENCODE_API_KEY` 和 `OPENCODE_SESSION`（推荐用环境变量方式避免任何手写）。本地局域网端点直连绕过系统代理。
+   - 环境变量 `R2S2R_LOCAL_LLM_BASE_URL` 可指定内置“本地 OpenAI 兼容端点”默认地址。
+4. **真机部署与反馈再进化**
+   - 从训练好的模型生成完整部署 zip（含力安全壳、超时保护、默认 `--dry-run` 的 `controller_runtime.py` 与反馈采集脚本）。
+   - 支持真实 SSH 只读预检、未确认门禁拦截（HTTP 400）、强制 Dry-Run 下发与精确进程急停。**真机实际运动必须到现场确认急停/围栏后由人员显式开启 `--execute`，平台默认绝不下发运动指令。**
+   - 真机反馈（JSON/JSONL 或手动表单）自动汇总失败模式并映射为下一轮仿真 RSI 训练的参数先验和采样难度调整，完成闭环。
+
+### 源码运行启用完整仿真与建模功能
+
+核心工作台默认轻量运行；要启用本地自动建模、MuJoCo 物理仿真与实时渲染，请额外安装仿真扩展依赖（Release 的离线包与原生包已内嵌相应组件）：
+
+```bash
+cd backend
+pip install -r requirements.txt -r requirements-sim.txt
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8765
+```
+
+## 多平台安装包与移动端壳下载（Release v1.1.0）
+
+前往 **https://github.com/tzhazuma/r2s2r-studio/releases/tag/v1.1.0** 下载对应平台的安装包（各包均带 SHA256 校验清单）：
+
+| 目标设备 | 推荐下载包 | 说明 |
+| --- | --- | --- |
+| Windows x64（不想装 Python） | `r2s2r-studio-1.1.0-windows-x64-native-exe.zip` | PyInstaller 原生可执行版，解压双击 bat 即运行（已内嵌 MuJoCo/GLFW 渲染与建模依赖） |
+| Windows x64 / ARM64 | `...-windows-x64-offline.zip` / `...-windows-arm64-offline.zip` | 需 Python 3.12，离线安装依赖；arm64 因上游 `glfw` 无轮子仅附核心包，仿真扩展可联网补装 |
+| macOS Intel / Apple Silicon | `...-macos-x64-offline.zip` / `...-macos-arm64-offline.zip` | 解压运行包内 `install.sh` 或双击 `.command` |
+| Linux x64（不想装 Python） | `...-linux-x64-native-elf.tar.gz` | 原生 ELF 可执行包（依赖较新 glibc，老系统请选下方离线包） |
+| Linux x64 / ARM64 | `...-linux-x64-offline.tar.gz` / `...-linux-arm64-offline.tar.gz` | 离线安装包，含目标架构原生依赖与仿真扩展 wheel |
+| Android（全架构通用） | `R2S2R-Studio-Android-universal.apk` | 原生 WebView 壳，`com.r2s2r.studio`，自签名调试证书（v2/v3 验签通过）。允许“安装未知来源应用”后安装，首次启动填后端 `http://<服务器IP>:8765` |
+| HarmonyOS NEXT | `R2S2R-Studio-HarmonyOS-signed.hap` 或未签名版 | 已签包仅限调试 profile 白名单 UDID 设备（包名 `com.example.myapplication`）；其它设备请下载壳源码 zip 在 DevEco Studio 自动签名 |
+| iOS / iPadOS | `r2s2r-studio-1.1.0-ios-capacitor-xcode.zip` 或 `.mobileconfig` | Apple 要求 macOS+Xcode 才能编译 ipa：工程拷到 Mac 打开可直接 Archive；或将 `.mobileconfig` 改好 URL 后 AirDrop 安装全屏 WebClip；也可直接 Safari 添加主屏（PWA） |
+
+移动端壳源码位于仓库 `mobile-shells/`（含一键构建脚本，不含任何签名私钥与密码）。
+
+## Muse 模型实测结论与默认推理推荐配置
+
+本轮对 Muse-Glimmer-1.5-30B（稠密 29.6B）与 Mistral-5-Nano（NemoChonk-Nano，95B-A7B）做了统一四档难度任务实测（与 Qwen4 同口径的 12 题官方验证器修复评测）：
+
+- **默认首选实时规划配置**：Muse-30B + **Basalt NVFP4（KV int8 或 fp16）+ `reasoning_effort=low`**——简单/中等/跨臂交接三档规划 **100%/100%/100%**，单题平均 **0.19–0.32s**，解码 **273–307 tok/s**，TTFT 0.046s，修复 JSON 100%、单题仅约 0.65s。
+- **高精度坐标纠错备选**：Muse-30B GGUF Q4_K_XL + llama.cpp **KV fp16 + effort low**（修复语义最高 **66.7%**，规划三档仍 100%，解码约 91 tok/s）。
+- **Nano 使用铁律**：Mistral-5-Nano 在 Basalt 上必须开 `reasoning_effort=none`（关思考）：规划全 100%、修复 **58.3%（7/12）**、单题约 2.6s；开启 low 思考预热超时 >240s 不可用；GGUF 架构为专用 `nemochonk`，标准 llama.cpp 不支持。
+- **反面教材**：Muse 默认 `xhigh` 思考档有 **58.3% 回复在思考阶段耗尽 token 上限截断**，JSON 率跌到 41.7%、交接正确率跌到 62.5%，已明确不选作默认。
+- App 推理预置（`llamacpp_bench`、`basalt_bench`）已支持 `reasoning_effort` 参数（`none/low/medium/high/xhigh`），可在“推理基准优化”页直接下发复测；内置种子基准库已包含上述 6 条 Muse/Nano 实测记录（共 32 条种子）。
 
 ## 快速开始（源码运行）
 

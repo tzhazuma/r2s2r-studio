@@ -39,9 +39,11 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="R2S2R Studio API", version="1.0.0", description="Real2Sim2Real 多引擎推理与自进化实验远程工作台", lifespan=lifespan)
+_cors_origins_env = os.environ.get("R2S2R_CORS_ORIGINS", "*").strip()
+CORS_ORIGINS = ["*"] if _cors_origins_env in ("", "*") else [o.strip() for o in _cors_origins_env.split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=os.environ.get("R2S2R_CORS_ORIGINS", "http://127.0.0.1:5173,http://localhost:5173").split(","),
+    allow_origins=CORS_ORIGINS,
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -340,7 +342,8 @@ def latency_simulate(body: LatencyRequest):
     return dict(delays=delays, curves=curves, selected=out, note="基于 128 种子真实 MuJoCo 实测曲线插值与 StressBench 摩擦失配趋势预览；远程精确实验可在任务中心下发 MuJoCo 脚本")
 
 
-DIST_DIR = ROOT_DIR / "frontend" / "dist"
+_frontend_dist_env = os.environ.get("R2S2R_FRONTEND_DIST")
+DIST_DIR = Path(_frontend_dist_env).expanduser().resolve() if _frontend_dist_env else ROOT_DIR / "frontend" / "dist"
 
 
 @app.get("/api/serve-info")
@@ -350,6 +353,14 @@ def serve_info():
 
 if DIST_DIR.exists():
     app.mount("/assets", StaticFiles(directory=str(DIST_DIR / "assets")), name="assets")
+
+
+try:
+    from .platform_api import register_platform
+    register_platform(app, ssh_mgr, RUNTIME_DIR)
+except Exception as _sim_import_err:
+    import logging
+    logging.getLogger("r2s2r").warning("仿真扩展未安装（可运行 pip install -r requirements-sim.txt 启用建模与仿真路由）：%s", _sim_import_err)
 
 
 @app.get("/{full_path:path}")

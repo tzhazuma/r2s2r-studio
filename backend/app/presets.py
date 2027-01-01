@@ -279,12 +279,12 @@ with open(logp, "w") as lf:
             if result["vram_delta_gb"] is not None:
                 result["vram_delta_gb"] = round(result["vram_delta_gb"], 2)
             result["server_rss_gb"] = (lambda: next((round(int(l.split()[1])/1048576, 2) for l in open(f"/proc/{proc.pid}/status") if l.startswith("VmRSS:")), None))()
-            s1 = stream_chat(dict(model="m", messages=[{"role": "user", "content": "桌面场景：黄色方块在(-19.2, 3.1)，橙色方块在(12.4, -2.0)，白色篮子在(7.1, 1.0)。请给出放置顺序建议并简述理由。"}], max_tokens=128, temperature=0.0, chat_template_kwargs={"enable_thinking": False}))
+            s1 = stream_chat(dict(model="m", messages=[{"role": "user", "content": "桌面场景：黄色方块在(-19.2, 3.1)，橙色方块在(12.4, -2.0)，白色篮子在(7.1, 1.0)。请给出放置顺序建议并简述理由。"}], max_tokens=128, temperature=0.0, chat_template_kwargs=({"reasoning_effort": CFG["reasoning_effort"]} if CFG.get("reasoning_effort") else {"enable_thinking": False})))
             result["single"] = s1
             nc = CFG.get("concurrency", 4)
             tc0 = time.time()
             with concurrent.futures.ThreadPoolExecutor(max_workers=nc) as ex:
-                outs = list(ex.map(lambda i: stream_chat(dict(model="m", messages=[{"role": "user", "content": f"任务{i+1}：给出双臂协作抓取放置的安全检查清单。"}], max_tokens=96, temperature=0.0, chat_template_kwargs={"enable_thinking": False})), range(nc)))
+                outs = list(ex.map(lambda i: stream_chat(dict(model="m", messages=[{"role": "user", "content": f"任务{i+1}：给出双臂协作抓取放置的安全检查清单。"}], max_tokens=96, temperature=0.0, chat_template_kwargs=({"reasoning_effort": CFG["reasoning_effort"]} if CFG.get("reasoning_effort") else {"enable_thinking": False}))), range(nc)))
             wall_c = time.time() - tc0
             tot_tok = sum(o["comp_tokens"] for o in outs)
             result["concurrency"] = dict(n=nc, wall_s=round(wall_c, 2), total_tokens=tot_tok, agg_tok_s=round(tot_tok / max(0.01, wall_c), 2))
@@ -346,6 +346,9 @@ def build_job_plan(preset: str, params: dict[str, Any], default_cases: list[dict
     n_cases = _int(params.get("n_cases"), "n_cases", 0, len(default_cases) if default_cases else 12, 12)
     cases = default_cases[:n_cases] if n_cases > 0 else []
     label = _clean_str(params.get("label") or "", "label", 120)
+    re_eff = _clean_str(params.get("reasoning_effort") or "", "reasoning_effort", 20)
+    if re_eff and re_eff not in ("none", "low", "medium", "high", "xhigh"):
+        raise ValueError("reasoning_effort 只允许 none/low/medium/high/xhigh")
 
     if preset == "llamacpp_bench":
         ll_bin = _clean_str(params.get("llama_bin") or "llama-server", "llama_bin", 300, required=True)
@@ -419,6 +422,8 @@ def build_job_plan(preset: str, params: dict[str, Any], default_cases: list[dict
             if gm not in ("peer", "split", "tensor", "pool"):
                 raise ValueError("gpu_mode 只允许 peer/split/tensor/pool")
             cmd += ["--gpu-mode", gm]
+        if re_eff:
+            cmd += ["--reasoning-effort", re_eff]
         if params.get("drafter") and params.get("drafter") != "default":
             cmd += ["--drafter", _clean_str(params.get("drafter"), "drafter", 20)]
         cmd += _extra_flags(params.get("extra_flags"))
@@ -432,7 +437,7 @@ def build_job_plan(preset: str, params: dict[str, Any], default_cases: list[dict
 
     cfg = dict(engine=engine, model=model, model_label=params.get("model_label") or model, port=port, gpus=gpus,
                cmd=cmd, cases=cases, concurrency=conc, eval_dsl=(n_cases > 0), no_think=params.get("no_think", True),
-               label=label, startup_timeout_s=_int(params.get("startup_timeout_s"), "startup_timeout_s", 60, 1800, 600),
+               label=label, reasoning_effort=re_eff, startup_timeout_s=_int(params.get("startup_timeout_s"), "startup_timeout_s", 60, 1800, 600),
                max_tokens=_int(params.get("max_tokens"), "max_tokens", 64, 1024, 360))
     script = RUNNER_SRC.replace("__CFG_JSON__", json.dumps(cfg, ensure_ascii=False))
     if extra_env.get("LD_LIBRARY_PATH"):

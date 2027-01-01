@@ -403,5 +403,119 @@
       "conc8_agg_tok_s": 662.96,
       "n_repair": 8
     }
+  },
+  {
+    "engine": "basalt",
+    "model": "Muse-Glimmer-1.5-30B (NVFP4)",
+    "host_label": "5090desktop",
+    "config_label": "推荐默认 · KV fp16 · effort low（规划三档100%）",
+    "decode_tok_s": 307.19,
+    "prefill_tok_s": 10970.6,
+    "ttft_s": 0.0476,
+    "vram_gb": null,
+    "repair_sem_acc": 0.5,
+    "source": "preset",
+    "params": {
+      "conc_agg_tok_s": 469.9,
+      "plan_e_m_h": "100%/100%/100%",
+      "mean_task_wall_s": [
+        0.192,
+        0.248,
+        0.316
+      ],
+      "repair_wall_s": 0.745,
+      "repair_json_rate": 1.0
+    }
+  },
+  {
+    "engine": "basalt",
+    "model": "Muse-Glimmer-1.5-30B (NVFP4)",
+    "host_label": "5090desktop",
+    "config_label": "推荐默认 · KV int8 · effort low",
+    "decode_tok_s": 273.01,
+    "prefill_tok_s": 10960.8,
+    "ttft_s": 0.0463,
+    "vram_gb": null,
+    "repair_sem_acc": 0.5,
+    "source": "preset",
+    "params": {
+      "conc_agg_tok_s": 449.89,
+      "plan_e_m_h": "100%/100%/100%",
+      "repair_wall_s": 0.655,
+      "repair_json_rate": 1.0
+    }
+  },
+  {
+    "engine": "llama.cpp",
+    "model": "Muse-Glimmer-1.5-30B (Q4_K_XL GGUF)",
+    "host_label": "5090desktop",
+    "config_label": "高精度纠错备选 · KV fp16 · effort low（修复66.7%）",
+    "decode_tok_s": 90.78,
+    "prefill_tok_s": 3016.6,
+    "ttft_s": 0.0682,
+    "vram_gb": null,
+    "repair_sem_acc": 0.6667,
+    "source": "preset",
+    "params": {
+      "conc_agg_tok_s": 263.54,
+      "plan_e_m_h": "100%/100%/100%",
+      "repair_wall_s": 3.735,
+      "repair_json_rate": 1.0
+    }
+  },
+  {
+    "engine": "llama.cpp",
+    "model": "Muse-Glimmer-1.5-30B (Q4_K_XL GGUF)",
+    "host_label": "5090desktop",
+    "config_label": "禁用实时默认反例 · KV q8 · effort xhigh",
+    "decode_tok_s": 88.28,
+    "prefill_tok_s": 3011.5,
+    "ttft_s": 0.0697,
+    "vram_gb": null,
+    "repair_sem_acc": 0.3333,
+    "source": "preset",
+    "params": {
+      "conc_agg_tok_s": 263.46,
+      "plan_e_m_h": "100%/100%/62.5%",
+      "repair_json_rate": 0.4167,
+      "length_stop_rate": 0.5833
+    }
+  },
+  {
+    "engine": "basalt",
+    "model": "Muse-Glimmer-1.5-30B (NVFP4)",
+    "host_label": "5090-149(共享)",
+    "config_label": "149共享卡 · KV int8 · effort low（抗干扰强）",
+    "decode_tok_s": 273.58,
+    "prefill_tok_s": 9187.2,
+    "ttft_s": 0.0703,
+    "vram_gb": null,
+    "repair_sem_acc": 0.5,
+    "source": "preset",
+    "params": {
+      "conc_agg_tok_s": 367.12,
+      "plan_e_m_h": "100%/100%/100%",
+      "repair_wall_s": 0.647,
+      "compare_llama_same_card_tok_s": 31.08
+    }
+  },
+  {
+    "engine": "basalt",
+    "model": "Mistral-5-Nano 95B-A7B (MXFP4)",
+    "host_label": "5090-149(共享)",
+    "config_label": "Nano默认 · effort none 关思考 · KV int8（修复58.3%）",
+    "decode_tok_s": 102.15,
+    "prefill_tok_s": null,
+    "ttft_s": null,
+    "vram_gb": null,
+    "repair_sem_acc": 0.5833,
+    "source": "preset",
+    "params": {
+      "conc_agg_tok_s": 121.93,
+      "plan_e_m_h": "100%/100%/100%",
+      "repair_wall_s": 2.578,
+      "repair_json_rate": 1.0,
+      "note": "首请求TTFT 149s为冷装载，长提示后续TTFT约1.3s"
+    }
   }
 ]

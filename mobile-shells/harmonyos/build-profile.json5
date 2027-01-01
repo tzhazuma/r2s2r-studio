@@ -1,0 +1,56 @@
+/*
+ * Clean template build profile for the R2S2R Studio HarmonyOS NEXT shell.
+ *
+ * - No signing material lives in this repository. To build locally with
+ *   DevEco Studio: open this folder, go to File > Project Structure >
+ *   Signing Configs, tick "Automatically generate signature", then run
+ *   Build > Build Hap(s)/APP(s) > Build Hap(s).
+ * - Or run ./build_harmonyos.py (see README.md): it copies this project to a
+ *   temp directory and injects a local signingConfigs block from your own
+ *   DevEco signing material or from the R2S2R_HOS_* environment variables.
+ * - SDK versions: compileSdkVersion / targetSdkVersion 26.0.0 (HarmonyOS 26,
+ *   API 26), compatibleSdkVersion 5.0.5(17) (HarmonyOS 5.0.5+, API 17).
+ *   Requires DevEco Studio 26 / SDK API 26 or newer.
+ */
+{
+  "app": {
+    "signingConfigs": [],
+    "products": [
+      {
+        "name": "default",
+        "compileSdkVersion": "26.0.0",
+        "compatibleSdkVersion": "5.0.5(17)",
+        "targetSdkVersion": "26.0.0",
+        "runtimeOS": "HarmonyOS",
+        "buildOption": {
+          "strictMode": {
+            "caseSensitiveCheck": true,
+            "useNormalizedOHMUrl": true
+          }
+        }
+      }
+    ],
+    "buildModeSet": [
+      {
+        "name": "debug"
+      },
+      {
+        "name": "release"
+      }
+    ]
+  },
+  "modules": [
+    {
+      "name": "entry",
+      "srcPath": "./entry",
+      "targets": [
+        {
+          "name": "default",
+          "applyToProducts": [
+            "default"
+          ]
+        }
+      ]
+    }
+  ]
+}

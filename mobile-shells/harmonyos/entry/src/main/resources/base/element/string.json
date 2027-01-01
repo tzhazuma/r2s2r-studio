@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "R2S2R Studio 鸿蒙客户端（WebView 外壳）"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "连接并加载 R2S2R Studio 网页界面"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "R2S2R Studio"
+    }
+  ]
+}

@@ -1,9 +1,22 @@
+function resolveApiBase(): string {
+  try {
+    const injected = (window as any).__R2S2R_API_BASE__;
+    const stored = localStorage.getItem('r2s2r_api_base');
+    const raw = injected || stored || '';
+    return typeof raw === 'string' ? raw.replace(/\/+$/, '') : '';
+  } catch {
+    return '';
+  }
+}
+
 export async function api<T = any>(path: string, opts: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = { ...(opts.headers as Record<string, string> || {}) };
   if (opts.body && typeof opts.body === 'string' && !headers['Content-Type']) {
     headers['Content-Type'] = 'application/json';
   }
-  const r = await fetch(path, { ...opts, headers });
+  const base = resolveApiBase();
+  const url = /^https?:\/\//i.test(path) || !base ? path : base + path;
+  const r = await fetch(url, { ...opts, headers });
   if (!r.ok) {
     let msg = `HTTP ${r.status}`;
     try {
@@ -23,6 +36,16 @@ export const apiPut = <T = any>(p: string, body: unknown) => api<T>(p, { method:
 export const apiDel = <T = any>(p: string) => api<T>(p, { method: 'DELETE' });
 
 export function wsUrl(path: string): string {
+  const base = resolveApiBase();
+  if (base) {
+    try {
+      const u = new URL(base, window.location.href);
+      const proto = u.protocol === 'https:' ? 'wss:' : 'ws:';
+      return `${proto}//${u.host}${path}`;
+    } catch {
+      // fall through to same-origin websocket
+    }
+  }
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${proto}//${window.location.host}${path}`;
 }
