@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+backend/runtime/
+.pytest_cache/
+
+# Node / Frontend
+node_modules/
+frontend/node_modules/
+frontend/dist/
+
+# Env / local secrets
+.env
+.env.*
+*.local.json
+*.pem
+*.key
+
+# OS
+.DS_Store
+Thumbs.db

@@ -1,0 +1,74 @@
+[
+  {
+    "user": "Scene on table (origin center, +x right, +y away from robot):\n  bread: pos=(-19.0, -2.5) cm\n  orange_block: pos=(-12.4, 3.0) cm\n  red_block: pos=(-26.6, -3.7) cm\n  blue_block: pos=(25.8, 7.6) cm\n  yellow_block: pos=(19.0, 7.0) cm\nContainers (cm): white_basket=(7.1,1.0), yellow_basket=(-32.0,28.0), white_bag=(34.0,26.0), orange_box=(-29.0,-26.0)\nInstruction: 帮我把 blue block 丢进 yellow basket。",
+    "gt": "PICK(R, blue_block, 0)\nPLACE_IN(R, yellow_basket)",
+    "pred": "PICK(R, blue_block, 0)\nPLACE_IN(R, yellow_basket)",
+    "category": "inside"
+  },
+  {
+    "user": "Scene on table (origin center, +x right, +y away from robot):\n  orange_block: pos=(25.9, 8.3) cm\n  yellow_block: pos=(-18.6, 3.8) cm\n  bread: pos=(-25.3, -3.4) cm\n  blue_block: pos=(-12.4, -4.5) cm\n  blue_box: pos=(18.6, -1.1) cm\nContainers (cm): white_basket=(7.1,1.0), yellow_basket=(-32.0,28.0), white_bag=(34.0,26.0), orange_box=(-29.0,-26.0)\nInstruction: yellow block 放在 orange block 左边 7.6 cm 间隔处",
+    "gt": "PICK(L, yellow_block, 0)\nPLACE_AT(L, yellow_block, OFFSET_FROM(orange_block, -7.6, 0))",
+    "pred": "PICK(R, yellow_block, 0)\nPLACE_AT(R, yellow_block, OFFSET_FROM(orange_block, -7.6, 0))",
+    "category": "rel_lr"
+  },
+  {
+    "user": "Scene on table (origin center, +x right, +y away from robot):\n  yellow_block: pos=(17.6, 3.5) cm\n  blue_block: pos=(-25.4, 2.1) cm\n  red_block: pos=(-12.0, 8.1) cm\n  orange_block: pos=(25.0, -4.7) cm\n  blue_box: pos=(12.4, 2.5) cm\nContainers (cm): white_basket=(7.1,1.0), yellow_basket=(-32.0,28.0), white_bag=(34.0,26.0), orange_box=(-29.0,-26.0)\nInstruction: 请用左臂把 橙色方块 递给右臂，再放到 (-7, 1.5) 处。",
+    "gt": "PICK(L, orange_block, 0)\nHANDOFF_TO_R(L, R)\nPLACE_AT(R, orange_block, ABS(-7, 1.5))",
+    "pred": "PICK(R, orange_block, 0)\nHANDOFF_TO_R(L, R)\nPLACE_AT(R, orange_block, ABS(-7, 1.5))",
+    "category": "handoff_lr"
+  },
+  {
+    "user": "Scene on table (origin center, +x right, +y away from robot):\n  red_block: pos=(12.8, 8.3) cm\n  blue_block: pos=(-25.1, -1.6) cm\n  yellow_block: pos=(-18.2, -2.6) cm\n  orange_block: pos=(-13.4, -5.3) cm\n  bread: pos=(26.2, 4.6) cm\nContainers (cm): white_basket=(7.1,1.0), yellow_basket=(-32.0,28.0), white_bag=(34.0,26.0), orange_box=(-29.0,-26.0)\nInstruction: 将 蓝积木 归置到 左区桌面。",
+    "gt": "PICK(L, blue_block, 0)\nPLACE_AT(L, blue_block, AREA(left_area))",
+    "pred": "PICK(R, blue_block, 0)\nPLACE_AT(R, blue_block, AREA(left_area))",
+    "category": "area"
+  },
+  {
+    "user": "Scene on table (origin center, +x right, +y away from robot):\n  blue_block: pos=(-26.0, -1.5) cm\n  yellow_block: pos=(25.9, -4.8) cm\n  red_block: pos=(12.9, 4.0) cm\n  bread: pos=(17.5, 5.7) cm\n  orange_block: pos=(-19.8, 8.8) cm\nContainers (cm): white_basket=(7.1,1.0), yellow_basket=(-32.0,28.0), white_bag=(34.0,26.0), orange_box=(-29.0,-26.0)\nInstruction: Place 黄色方块 at table coordinates (-10.1, -6.5).",
+    "gt": "PICK(R, yellow_block, 0)\nPLACE_AT(R, yellow_block, ABS(-10.1, -6.5))",
+    "pred": "PICK(R, yellow_block, 0)\nPLACE_AT(R, yellow_block, ABS(-10.1, -6.5))",
+    "category": "abs_direct"
+  },
+  {
+    "user": "Scene on table (origin center, +x right, +y away from robot):\n  yellow_block: pos=(24.2, 2.3) cm\n  red_block: pos=(11.3, 7.4) cm\n  bread: pos=(-18.7, 0.2) cm\n  orange_block: pos=(18.7, 3.9) cm\n  blue_box: pos=(-25.9, 0.5) cm\nContainers (cm): white_basket=(7.1,1.0), yellow_basket=(-32.0,28.0), white_bag=(34.0,26.0), orange_box=(-29.0,-26.0)\nInstruction: 请依次执行两件事——第1步 把 红积木 直接放在桌面坐标 (23.3, 13.8)；第2步 帮我把 橙积木 丢进 orange box。",
+    "gt": "PICK(R, red_block, 0)\nPLACE_AT(R, red_block, ABS(23.3, 13.8))\nPICK(R, orange_block, 0)\nPLACE_IN(R, orange_box)",
+    "pred": "PICK(R, red_block, 0)\nPLACE_AT(R, red_block, ABS(23.3, 13.8))\nPICK(R, orange_block, 0)\nPLACE_IN(R, orange_box)",
+    "category": "two_step"
+  },
+  {
+    "user": "Scene on table (origin center, +x right, +y away from robot):\n  blue_block: pos=(25.3, 6.6) cm\n  orange_block: pos=(12.3, 2.5) cm\n  yellow_block: pos=(-12.2, -3.0) cm\n  bread: pos=(-18.2, -0.8) cm\n  blue_box: pos=(-27.0, 2.8) cm\nContainers (cm): white_basket=(7.1,1.0), yellow_basket=(-32.0,28.0), white_bag=(34.0,26.0), orange_box=(-29.0,-26.0)\nInstruction: 劳驾把 面包 收进 橙盒 内部。",
+    "gt": "PICK(L, bread, 0)\nPLACE_IN(L, orange_box)",
+    "pred": "PICK(R, bread, 0)\nPLACE_IN(R, orange_box)",
+    "category": "inside"
+  },
+  {
+    "user": "Scene on table (origin center, +x right, +y away from robot):\n  bread: pos=(17.4, -2.6) cm\n  blue_box: pos=(-20.0, 6.9) cm\n  blue_block: pos=(25.7, 6.8) cm\n  yellow_block: pos=(-12.4, -4.1) cm\n  red_block: pos=(-25.8, -0.9) cm\nContainers (cm): white_basket=(7.1,1.0), yellow_basket=(-32.0,28.0), white_bag=(34.0,26.0), orange_box=(-29.0,-26.0)\nInstruction: 以 orange box 为基准，向右平移让 红积木 离右沿外 10.6 cm",
+    "gt": "PICK(L, red_block, 0)\nPLACE_AT(L, red_block, OFFSET_FROM(orange_box, 10.6, 0))",
+    "pred": "PICK(R, red_block, 0)\nPLACE_AT(R, red_block, OFFSET_FROM(orange_box, 10.6, 0))",
+    "category": "rel_lr"
+  },
+  {
+    "user": "Scene on table (origin center, +x right, +y away from robot):\n  bread: pos=(-18.9, 6.7) cm\n  orange_block: pos=(-13.0, -3.1) cm\n  yellow_block: pos=(24.4, 6.9) cm\n  blue_block: pos=(11.2, 7.8) cm\n  blue_box: pos=(-26.0, 4.1) cm\nContainers (cm): white_basket=(7.1,1.0), yellow_basket=(-32.0,28.0), white_bag=(34.0,26.0), orange_box=(-29.0,-26.0)\nInstruction: Give 橙色方块 from the left hand over to the right hand at position (8.1, -11.6).",
+    "gt": "PICK(L, orange_block, 0)\nHANDOFF_TO_R(L, R)\nPLACE_AT(R, orange_block, ABS(8.1, -11.6))",
+    "pred": "PICK(R, orange_block, 0)\nHANDOFF_TO_R(L, R)\nPLACE_AT(R, orange_block, ABS(8.1, -11.6))",
+    "category": "handoff_lr"
+  },
+  {
+    "user": "Scene on table (origin center, +x right, +y away from robot):\n  red_block: pos=(-12.0, 6.6) cm\n  blue_box: pos=(25.8, 8.7) cm\n  yellow_block: pos=(-25.4, 8.3) cm\n  blue_block: pos=(18.6, -4.2) cm\n  bread: pos=(11.5, 2.7) cm\nContainers (cm): white_basket=(7.1,1.0), yellow_basket=(-32.0,28.0), white_bag=(34.0,26.0), orange_box=(-29.0,-26.0)\nInstruction: Move target 蓝色盒子 toward the 右区桌面 zone.",
+    "gt": "PICK(R, blue_box, 0)\nPLACE_AT(R, blue_box, AREA(right_area))",
+    "pred": "PICK(R, blue_box, 0)\nPLACE_AT(R, blue_box, AREA(right_area))",
+    "category": "area"
+  },
+  {
+    "user": "Scene on table (origin center, +x right, +y away from robot):\n  yellow_block: pos=(17.9, -0.2) cm\n  orange_block: pos=(-19.6, 0.2) cm\n  red_block: pos=(24.3, -2.5) cm\n  blue_box: pos=(11.0, 7.8) cm\n  blue_block: pos=(-12.2, 4.2) cm\nContainers (cm): white_basket=(7.1,1.0), yellow_basket=(-32.0,28.0), white_bag=(34.0,26.0), orange_box=(-29.0,-26.0)\nInstruction: Place 红色方块 directly onto (-5.4, -8.6) cm on the tabletop.",
+    "gt": "PICK(R, red_block, 0)\nPLACE_AT(R, red_block, ABS(-5.4, -8.6))",
+    "pred": "PICK(R, red_block, 0)\nPLACE_AT(R, red_block, ABS(-5.4, -8.6))",
+    "category": "abs_direct"
+  },
+  {
+    "user": "Scene on table (origin center, +x right, +y away from robot):\n  blue_block: pos=(11.2, 7.5) cm\n  bread: pos=(-25.4, 2.6) cm\n  orange_block: pos=(-19.9, -3.2) cm\n  red_block: pos=(-12.1, 6.9) cm\n  yellow_block: pos=(17.3, -4.8) cm\nContainers (cm): white_basket=(7.1,1.0), yellow_basket=(-32.0,28.0), white_bag=(34.0,26.0), orange_box=(-29.0,-26.0)\nInstruction: 收纳指令：目标 blue block，归置到 黄篮子 里侧。",
+    "gt": "PICK(R, blue_block, 0)\nPLACE_IN(R, yellow_basket)",
+    "pred": "PICK(R, blue_block, 0)\nPLACE_IN(R, yellow_basket)",
+    "category": "inside"
+  }
+]

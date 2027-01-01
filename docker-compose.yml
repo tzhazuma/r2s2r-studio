@@ -1,0 +1,15 @@
+services:
+  r2s2r-studio:
+    build: .
+    ports:
+      - "8765:8765"
+    environment:
+      R2S2R_RUNTIME_DIR: /data
+    volumes:
+      - studio-data:/data
+      # 挂载本机 SSH 私钥目录（只读）以便在容器内通过私钥连接服务器
+      - ~/.ssh:/root/.ssh:ro
+    restart: unless-stopped
+
+volumes:
+  studio-data:

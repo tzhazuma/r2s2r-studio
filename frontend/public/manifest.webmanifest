@@ -1,0 +1,16 @@
+{
+  "name": "R2S2R Studio - Real2Sim2Real 实验工作台",
+  "short_name": "R2S2R Studio",
+  "description": "SSH 远程实验管理、多引擎推理优化与原子规划契约工作台",
+  "start_url": ".",
+  "scope": ".",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0b1220",
+  "theme_color": "#0b1220",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" },
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

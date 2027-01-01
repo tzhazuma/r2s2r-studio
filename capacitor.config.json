@@ -1,0 +1,9 @@
+{
+  "appId": "org.r2s2r.studio",
+  "appName": "R2S2R Studio",
+  "webDir": "frontend/dist",
+  "bundledWebRuntime": false,
+  "server": {
+    "androidScheme": "https"
+  }
+}
