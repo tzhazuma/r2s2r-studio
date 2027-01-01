@@ -1359,7 +1359,7 @@ class TwinModelingService:
                 stage(38, "运动前景分析：提取视频中活动目标区域（降低静态杂物误检）")
                 grays = []
                 for _, fr in frames:
-                    small = cv2.resize(fr, (w, h)) if (fr.shape[1] != w or fr.shape[0] != h) else fr
+                    small = cv2.resize(fr, (fw, fh)) if (fr.shape[1] != fw or fr.shape[0] != fh) else fr
                     grays.append(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY))
                 bg = np.median(np.stack(grays, axis=0), axis=0).astype(np.uint8)
                 motion_stats["used"] = True
@@ -1369,11 +1369,11 @@ class TwinModelingService:
                     m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
                     m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8))
                     cnts, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-                    fscale_x = frames[gi][1].shape[1] / float(w)
-                    fscale_y = frames[gi][1].shape[0] / float(h)
+                    fscale_x = frames[gi][1].shape[1] / float(fw)
+                    fscale_y = frames[gi][1].shape[0] / float(fh)
                     boxes = []
                     for c in cnts:
-                        if cv2.contourArea(c) >= max(1200, 0.003 * w * h):
+                        if cv2.contourArea(c) >= max(1200, 0.003 * fw * fh):
                             bx, by, bw, bh = cv2.boundingRect(c)
                             boxes.append((int(bx * fscale_x), int(by * fscale_y), int(bw * fscale_x), int(bh * fscale_y)))
                     motion_boxes.append(boxes)

@@ -637,6 +637,7 @@ class EvolveService:
                 "training_llm_profile_id": str(extra_cfg.get("training_llm_profile_id") or "qwen35-4b-srv148-ssh"),
                 "heldout_seeds": heldout_count, "n_train_seeds": n_train,
                 "focus_hint": focus_hint,
+                "run_seed": (int(body["run_seed"]) if body.get("run_seed") is not None else None),
                 "source": body.get("source") or "api",
                 "resolved_scene_xml": None, "fallback_note": None,
             }
@@ -984,7 +985,8 @@ class EvolveService:
             )
             dim = len(base_norm)
             heldout_seeds = self._heldout_seeds(heldout_count)
-            job_seed = int(hashlib.md5(jid.encode("utf-8")).hexdigest()[:8], 16)
+            job_seed = int(meta.get("run_seed")) if meta.get("run_seed") is not None else int(hashlib.md5(jid.encode("utf-8")).hexdigest()[:8], 16)
+            meta["job_seed"] = job_seed
             rng = np.random.default_rng(job_seed)
 
             # ---- baseline evaluation (train seeds gen1 + fixed heldout exam)
